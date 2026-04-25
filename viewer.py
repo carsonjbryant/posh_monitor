@@ -578,21 +578,6 @@ HTML_TEMPLATE = r"""
   .stat--accent .stat__num { color: var(--accent); }
   .stat--gold   .stat__num { color: var(--gold); }
   .stat--sage   .stat__num { color: var(--sage); }
-  .stat--unscored .stat__num {
-    color: var(--accent);
-    font-weight: 900;
-  }
-  .stat--unscored .stat__label { color: var(--accent); }
-
-  /* Pulse animation for unscored count to draw attention */
-  .stat--unscored {
-    animation: pulse 2s ease-in-out infinite;
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.75; }
-  }
-
   /* ── Mode toggle button ── */
   .btn-mode {
     background: var(--ink);
@@ -1256,12 +1241,49 @@ HTML_TEMPLATE = r"""
     text-transform: uppercase;
     cursor: pointer;
     white-space: nowrap;
-    transition: all 0.15s;
+    transition: all 0.2s;
     align-self: center;
+    position: relative;
   }
   .btn-recommend:hover:not(:disabled)  { border-color: var(--gold); color: var(--gold); }
   .btn-recommend:disabled { opacity: 0.5; cursor: wait; }
   .btn-recommend.is-running { border-color: var(--gold); color: var(--gold); }
+
+  /* Accent state when there are unscored listings */
+  .btn-recommend.has-unscored {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 0 rgba(181,52,26,0.4);
+    animation: rec-pulse 2.4s ease-in-out infinite;
+  }
+  .btn-recommend.has-unscored:hover:not(:disabled) {
+    background: #9b2a13;
+    border-color: #9b2a13;
+    color: #fff;
+    animation: none;
+    box-shadow: 0 2px 10px rgba(181,52,26,0.45);
+  }
+  @keyframes rec-pulse {
+    0%   { box-shadow: 0 0 0 0   rgba(181,52,26,0.40); }
+    60%  { box-shadow: 0 0 0 7px rgba(181,52,26,0.00); }
+    100% { box-shadow: 0 0 0 0   rgba(181,52,26,0.00); }
+  }
+
+  /* Badge pill inside the button for the count */
+  .btn-recommend .rec-count {
+    display: inline-block;
+    background: rgba(255,255,255,0.95);
+    color: var(--accent);
+    border-radius: 20px;
+    padding: 0.05rem 0.45rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    margin-right: 0.35rem;
+    vertical-align: middle;
+    line-height: 1.5;
+  }
 
   /* ── Toast notifications ── */
   #toast-container {
@@ -1343,10 +1365,6 @@ HTML_TEMPLATE = r"""
         <div class="stat stat--sage">
           <div class="stat__num" id="s-unrev">—</div>
           <div class="stat__label">Unseen</div>
-        </div>
-        <div class="stat stat--accent stat--unscored">
-          <div class="stat__num" id="s-unscored">—</div>
-          <div class="stat__label">Unscored</div>
         </div>
       </div>
       <button class="btn-recommend" id="btn-recommend" onclick="startRecommender()">✦ Recommend</button>
@@ -1606,6 +1624,8 @@ async function poshSave(listing_id, saving) {
 // ══════════════════════════════════════════════════════════════════
 // Stats
 // ══════════════════════════════════════════════════════════════════
+let _lastUnscored = 0;
+
 async function loadStats() {
   const r = await fetch('/api/stats');
   const d = await r.json();
@@ -1613,13 +1633,26 @@ async function loadStats() {
   document.getElementById('s-today').textContent    = d.new_today;
   document.getElementById('s-interest').textContent = d.interested;
   document.getElementById('s-unrev').textContent    = d.unreviewed;
-  document.getElementById('s-unscored').textContent = d.unscored;
+  _lastUnscored = d.unscored || 0;
+  _updateRecommendBtn();
 
   if (d.last_run) {
     const dt  = new Date(d.last_run.finished_at).toLocaleString();
     const cls = d.last_run.status === 'ok' ? 'run-ok' : 'run-err';
     document.getElementById('last-run').innerHTML =
       `Last scrape: <span class="${cls}">${dt} &mdash; ${d.last_run.status}</span>`;
+  }
+}
+
+function _updateRecommendBtn() {
+  const btn = document.getElementById('btn-recommend');
+  if (!btn) return;
+  if (_lastUnscored > 0) {
+    btn.classList.add('has-unscored');
+    btn.innerHTML = `<span class="rec-count">${_lastUnscored}</span>✦ Recommend`;
+  } else {
+    btn.classList.remove('has-unscored');
+    btn.textContent = '✦ Recommend';
   }
 }
 
@@ -2081,10 +2114,9 @@ async function startRecommender() {
   const btn = document.getElementById('btn-recommend');
   btn.disabled = true;
   btn.classList.add('is-running');
+  btn.classList.remove('has-unscored');
 
-  // Show the unscored count in the button to encourage action
-  const unscored = parseInt(document.getElementById('s-unscored').textContent) || 0;
-  btn.textContent = `${unscored} Unscored → Running…`;
+  btn.textContent = 'Running…';
 
   const spinner = toast('Starting recommender…', 'spinner', 0);
 
@@ -2123,10 +2155,7 @@ function _pollRecommender() {
 
       if (data.status === 'running') {
         // Update button with progress if scoring has started
-        if (data.total > 0) {
-          const remaining = data.total - data.progress;
-          btn.textContent = `${remaining} Unscored → Running…`;
-        }
+        btn.textContent = 'Running…';
         _pollRecommender();   // keep polling every 2s
 
       } else if (data.status === 'done') {
@@ -2152,10 +2181,7 @@ function _resetRecommendBtn() {
   const btn = document.getElementById('btn-recommend');
   btn.disabled  = false;
   btn.classList.remove('is-running');
-
-  // Show the unscored count to encourage clicking again
-  const unscored = parseInt(document.getElementById('s-unscored').textContent) || 0;
-  btn.textContent = `${unscored} Unscored → ✦ Recommend`;
+  _updateRecommendBtn();
 }
 
 // ══════════════════════════════════════════════════════════════════

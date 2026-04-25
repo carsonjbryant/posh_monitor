@@ -1,0 +1,514 @@
+"""
+recommender.py — Personal listing recommender powered by a local Ollama model.
+
+Workflow:
+  1. build_taste_profile()  — reads all saved (interested=1) listings from DB,
+                               sends titles + images to the LLM, and caches a
+                               structured taste profile to data/taste_profile.json
+  2. score_listings()       — scores every unreviewed, unscored listing against
+                               the taste profile; writes score + reason to DB
+
+Both steps can be triggered:
+  - From viewer.py via the /api/recommend route (button in UI)
+  - From the CLI: python recommender.py [--profile-only] [--limit N]
+
+Requirements:
+  - Ollama running:  ollama serve
+  - Model pulled:    (loaded automatically on first use via Ollama API)
+  - pip install ollama
+"""
+
+import argparse
+import base64
+import json
+import logging
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+import ollama
+
+from config import DB_PATH, DATA_DIR, IMAGE_DIR, OLLAMA_MODEL, MAX_PROFILE_IMAGES, RECOMMEND_THRESHOLD
+
+log = logging.getLogger(__name__)
+
+# ── Configuration ──────────────────────────────────────────────────────────────
+
+def _unload_model() -> None:
+    """Unload the Ollama model to free memory after scoring completes.
+
+    Sends a generate request with keep_alive="0s", which unloads the model
+    immediately after completing (effectively unloading it).
+    """
+    try:
+        ollama.generate(
+            model=OLLAMA_MODEL,
+            prompt="_unload_",  # Placeholder prompt (ignored when keep_alive=0)
+            stream=False,
+            keep_alive="0s",
+        )
+        log.info("Model unloaded — memory freed")
+    except Exception as exc:
+        log.debug("Model unload skipped: %s", exc)
+
+
+# ── Image helpers ──────────────────────────────────────────────────────────────
+
+PROFILE_FILE = DATA_DIR / "taste_profile.json"
+
+# ── DB helpers ─────────────────────────────────────────────────────────────────
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _ensure_score_columns() -> None:
+    """Add score columns to listings table if they don't already exist."""
+    with _connect() as conn:
+        existing = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(listings)").fetchall()
+        }
+        if "score" not in existing:
+            conn.execute("ALTER TABLE listings ADD COLUMN score REAL DEFAULT NULL")
+        if "score_reason" not in existing:
+            conn.execute("ALTER TABLE listings ADD COLUMN score_reason TEXT DEFAULT NULL")
+
+
+# ── Image helpers ──────────────────────────────────────────────────────────────
+
+def _load_image_b64(local_image: str | None) -> str | None:
+    """Load a local image file and return it as a base64 string, or None."""
+    if not local_image:
+        return None
+    path = IMAGE_DIR / local_image
+    if not path.exists():
+        return None
+    try:
+        return base64.b64encode(path.read_bytes()).decode("utf-8")
+    except Exception as exc:
+        log.warning("Could not load image %s: %s", local_image, exc)
+        return None
+
+
+# ── Phase 1: Taste profile ─────────────────────────────────────────────────────
+
+PROFILE_SYSTEM = """You are a personal fashion assistant. Analyze the user's LIKED (saved) and
+DOWNVOTED (explicitly rejected) listings to extract a precise taste profile.
+Downvoted listings are strong negative signals — weigh them heavily when
+populating avoided_brands and avoided_styles.
+
+Return ONLY a valid JSON object with these exact keys:
+{
+  "preferred_brands":     ["list", "of", "brands", "ranked by frequency in liked"],
+  "avoided_brands":       ["brands appearing in downvoted listings or clearly disliked"],
+  "price_ceiling":        <number or null>,
+  "style_keywords":       ["slim fit", "linen", "minimalist", etc from liked],
+  "avoided_styles":       ["graphics", "oversized", etc — infer strongly from downvotes"],
+  "preferred_conditions": ["NWT", "Like New", etc],
+  "color_palette":        ["navy", "white", "earth tones", etc from liked],
+  "pattern_notes":        "concise summary of both likes AND dislikes"
+}
+No commentary, no markdown, no explanation. JSON only."""
+
+PROFILE_USER_HEADER = """Here are the user's listings split into LIKED and DOWNVOTED sets.
+Liked: {n_liked} listings. Downvoted: {n_downvoted} listings.
+Use both sets to build an accurate taste profile JSON.\n\n"""
+
+
+def _saved_listings_for_profile() -> list[dict]:
+    """Fetch all saved listings with title, price, size, NWT flag, and image."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT listing_id, title, price, size, is_nwt, local_image
+              FROM listings
+             WHERE interested = 1
+             ORDER BY scraped_at DESC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _downvoted_listings_for_profile() -> list[dict]:
+    """Fetch all downvoted listings for use as negative examples."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT listing_id, title, price, size, is_nwt, local_image
+              FROM listings
+             WHERE downvoted = 1
+             ORDER BY scraped_at DESC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _profile_is_stale() -> bool:
+    """
+    Return True if the profile should be regenerated.
+    Criteria: profile file missing, or number of saved OR downvoted listings
+    has changed since the profile was last built.
+    """
+    if not PROFILE_FILE.exists():
+        return True
+    try:
+        cached = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
+        meta             = cached.get("_meta", {})
+        cached_saved     = meta.get("saved_count",     0)
+        cached_downvoted = meta.get("downvoted_count", 0)
+        with _connect() as conn:
+            current_saved = conn.execute(
+                "SELECT COUNT(*) FROM listings WHERE interested = 1"
+            ).fetchone()[0]
+            current_downvoted = conn.execute(
+                "SELECT COUNT(*) FROM listings WHERE downvoted = 1"
+            ).fetchone()[0]
+        return (current_saved > cached_saved) or (current_downvoted > cached_downvoted)
+    except Exception:
+        return True
+
+
+def build_taste_profile(force: bool = False) -> dict:
+    """
+    Build (or load from cache) the user's taste profile.
+    Returns the profile dict.
+    """
+    if not force and not _profile_is_stale():
+        log.info("Taste profile is current — loading from cache")
+        cached = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
+        return cached.get("profile", {})
+
+    saved     = _saved_listings_for_profile()
+    downvoted = _downvoted_listings_for_profile()
+
+    if not saved:
+        log.warning("No saved listings found — cannot build taste profile")
+        return {}
+
+    log.info(
+        "Building taste profile from %d saved + %d downvoted listings …",
+        len(saved), len(downvoted),
+    )
+
+    # Build the user message header
+    lines = [PROFILE_USER_HEADER.format(
+        n_liked=len(saved), n_downvoted=len(downvoted)
+    )]
+    images_b64 = []
+
+    # Liked listings
+    lines.append("=== LIKED (saved) ===")
+    for i, item in enumerate(saved, 1):
+        nwt_tag = " [NWT]" if item["is_nwt"] else ""
+        price   = f"${item['price']:.0f}" if item["price"] else "no price"
+        lines.append(
+            f"{i}. {item['title'] or '(no title)'} — {price} — "
+            f"Size {item['size'] or '?'}{nwt_tag}"
+        )
+        if len(images_b64) < MAX_PROFILE_IMAGES:
+            b64 = _load_image_b64(item["local_image"])
+            if b64:
+                images_b64.append(b64)
+
+    # Downvoted listings (capped at same limit for balance)
+    if downvoted:
+        lines.append("\n=== DOWNVOTED (disliked) ===")
+        for i, item in enumerate(downvoted, 1):
+            nwt_tag = " [NWT]" if item["is_nwt"] else ""
+            price   = f"${item['price']:.0f}" if item["price"] else "no price"
+            lines.append(
+                f"{i}. {item['title'] or '(no title)'} — {price} — "
+                f"Size {item['size'] or '?'}{nwt_tag}"
+            )
+            if len(images_b64) < MAX_PROFILE_IMAGES * 2:
+                b64 = _load_image_b64(item["local_image"])
+                if b64:
+                    images_b64.append(b64)
+
+    user_text = "\n".join(lines)
+
+    # Build Ollama message with images
+    message = {"role": "user", "content": user_text}
+    if images_b64:
+        message["images"] = images_b64
+        log.info("Attaching %d images to profile prompt", len(images_b64))
+
+    try:
+        response = ollama.chat(
+            model=OLLAMA_MODEL,
+            messages=[
+                {"role": "system", "content": PROFILE_SYSTEM},
+                message,
+            ],
+            options={"temperature": 0.1},
+            think=False
+        )
+        raw = response["message"]["content"].strip()
+
+        # Strip markdown code fences if model wraps output anyway
+        if raw.startswith("```"):
+            raw = raw.split("```")[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+        raw = raw.strip()
+
+        profile = json.loads(raw)
+
+    except json.JSONDecodeError as exc:
+        log.error("Model returned invalid JSON for profile: %s", exc)
+        log.debug("Raw response: %s", raw)
+        return {}
+    except Exception as exc:
+        log.error("Ollama call failed during profile build: %s", exc)
+        return {}
+
+    # Cache to disk with metadata
+    cache_obj = {
+        "_meta": {
+            "generated_at":   datetime.now(timezone.utc).isoformat(),
+            "saved_count":    len(saved),
+            "downvoted_count": len(downvoted),
+            "model":          OLLAMA_MODEL,
+        },
+        "profile": profile,
+    }
+    PROFILE_FILE.write_text(
+        json.dumps(cache_obj, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    log.info("Taste profile saved to %s", PROFILE_FILE)
+    return profile
+
+
+# ── Phase 2: Listing scoring ───────────────────────────────────────────────────
+
+SCORE_SYSTEM = """
+You are a personal fashion recommender. You will be given a user's taste profile
+and a single new clothing listing. Score how well the listing matches the user's taste.
+
+Return ONLY a valid JSON object:
+{
+  "score": <integer 0-10>,
+  "reason": "<one concise sentence explaining the score>"
+}
+No commentary, no markdown, no explanation. JSON only."""
+
+SCORE_USER = """User taste profile:
+{profile_json}
+
+New listing to score:
+  Title: {title}
+  Price: {price}
+  Size: {size}
+  NWT: {is_nwt}
+
+Score this listing against the user's taste profile."""
+
+
+def _listings_to_score(limit: int | None = None) -> list[dict]:
+    """Fetch listings that have not yet been scored and are not downvoted."""
+    sql = """
+        SELECT listing_id, title, price, size, is_nwt, local_image
+          FROM listings
+         WHERE score IS NULL
+           AND (downvoted IS NULL OR downvoted = 0)
+         ORDER BY scraped_at DESC
+    """
+    if limit:
+        sql += f" LIMIT {limit}"
+    with _connect() as conn:
+        rows = conn.execute(sql).fetchall()
+    return [dict(r) for r in rows]
+
+
+def score_listings(
+    profile: dict,
+    limit: int | None = None,
+    progress_cb=None,
+) -> tuple[int, int]:
+    """
+    Score all unscored listings against the given taste profile.
+
+    Args:
+        profile:     Taste profile dict from build_taste_profile()
+        limit:       Max listings to score in this run (None = all)
+        progress_cb: Optional callable(current, total) for progress reporting
+
+    Returns:
+        (scored_count, skipped_count)
+    """
+    if not profile:
+        log.warning("Empty taste profile — skipping scoring")
+        return 0, 0
+
+    listings = _listings_to_score(limit)
+    if not listings:
+        log.info("No unscored listings found")
+        return 0, 0
+
+    log.info("Scoring %d listings …", len(listings))
+    profile_json = json.dumps(profile, ensure_ascii=False)
+
+    scored = 0
+    skipped = 0
+
+    for i, item in enumerate(listings, 1):
+        if progress_cb:
+            progress_cb(i, len(listings))
+
+        price_str = f"${item['price']:.0f}" if item["price"] else "unknown"
+        user_text = SCORE_USER.format(
+            profile_json = profile_json,
+            title        = item["title"] or "(no title)",
+            price        = price_str,
+            size         = item["size"] or "unknown",
+            is_nwt       = "Yes" if item["is_nwt"] else "No",
+        )
+
+        message = {"role": "user", "content": user_text}
+
+        # Attach image if available
+        b64 = _load_image_b64(item["local_image"])
+        if b64:
+            message["images"] = [b64]
+
+        try:
+            response = ollama.chat(
+                model=OLLAMA_MODEL,
+                messages=[
+                    {"role": "system", "content": SCORE_SYSTEM},
+                    message,
+                ],
+                options={"temperature": 0.1},
+                think=False
+            )
+            raw = response["message"]["content"].strip()
+
+            if raw.startswith("```"):
+                raw = raw.split("```")[1]
+                if raw.startswith("json"):
+                    raw = raw[4:]
+            raw = raw.strip()
+
+            result = json.loads(raw)
+            score  = float(result["score"])
+            reason = str(result.get("reason", ""))
+
+        except json.JSONDecodeError as exc:
+            log.warning("Invalid JSON for listing %s: %s", item["listing_id"], exc)
+            skipped += 1
+            continue
+        except Exception as exc:
+            log.error("Ollama error scoring %s: %s", item["listing_id"], exc)
+            skipped += 1
+            continue
+
+        # Write score to DB
+        with _connect() as conn:
+            conn.execute(
+                "UPDATE listings SET score = ?, score_reason = ? WHERE listing_id = ?",
+                (score, reason, item["listing_id"]),
+            )
+
+        log.info(
+            "  [%d/%d] %s → %.0f/10  %s",
+            i, len(listings),
+            item["listing_id"],
+            score,
+            reason[:60],
+        )
+        scored += 1
+
+    log.info("Scoring complete — %d scored, %d skipped", scored, skipped)
+
+    return scored, skipped
+
+
+# ── Combined entry point ───────────────────────────────────────────────────────
+
+def run_recommender(
+    force_profile: bool = False,
+    limit: int | None = None,
+    progress_cb=None,
+) -> dict:
+    """
+    Full recommender pipeline: build profile → score listings.
+    Returns a summary dict suitable for returning as a JSON API response.
+    """
+    _ensure_score_columns()
+
+    profile = build_taste_profile(force=force_profile)
+    if not profile:
+        return {
+            "ok": False,
+            "error": "Could not build taste profile — do you have saved listings?",
+        }
+
+    scored, skipped = score_listings(profile, limit=limit, progress_cb=progress_cb)
+
+    try:
+        return {
+            "ok":      True,
+            "scored":  scored,
+            "skipped": skipped,
+            "profile": profile,
+        }
+    finally:
+        # Always unload the model after scoring completes
+        _unload_model()
+
+
+# ── CLI ────────────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    import sys
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        handlers=[logging.StreamHandler(sys.stdout)],
+    )
+
+    parser = argparse.ArgumentParser(description="Poshmark Recommender")
+    parser.add_argument(
+        "--profile-only",
+        action="store_true",
+        help="Only rebuild the taste profile, do not score listings",
+    )
+    parser.add_argument(
+        "--force-profile",
+        action="store_true",
+        help="Force rebuild the taste profile even if it is current",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Max number of listings to score (default: all unscored)",
+    )
+    args = parser.parse_args()
+
+    _ensure_score_columns()
+
+    if args.profile_only:
+        profile = build_taste_profile(force=args.force_profile)
+        if profile:
+            print("\nTaste profile:\n")
+            print(json.dumps(profile, indent=2, ensure_ascii=False))
+        else:
+            print("Failed to build profile.")
+    else:
+        result = run_recommender(
+            force_profile=args.force_profile,
+            limit=args.limit,
+        )
+        if result["ok"]:
+            print(f"\n✓ Scored {result['scored']} listings "
+                  f"({result['skipped']} skipped)\n")
+            print("Taste profile used:\n")
+            print(json.dumps(result["profile"], indent=2, ensure_ascii=False))
+        else:
+            print(f"\n✗ {result['error']}")

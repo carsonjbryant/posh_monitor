@@ -1,0 +1,57 @@
+"""
+config.py — Central configuration for the Poshmark Monitor.
+Edit values here to change behavior without touching other files.
+"""
+
+from pathlib import Path
+
+# ── Paths ──────────────────────────────────────────────────────────────────────
+BASE_DIR    = Path(__file__).parent
+DATA_DIR    = BASE_DIR / "data"
+IMAGE_DIR   = DATA_DIR / "images"
+DB_PATH     = DATA_DIR / "listings.db"
+
+# Create directories if they don't exist
+DATA_DIR.mkdir(exist_ok=True)
+IMAGE_DIR.mkdir(exist_ok=True)
+
+# ── Scrape Target ──────────────────────────────────────────────────────────────
+SEARCH_URL = (
+    "https://poshmark.com/search"
+    "?query="
+    "&sort_by=added_desc"
+    "&department=Men"
+    "&category=Shirts"
+    "&size%5B%5D=XXS"
+)
+
+# ── Scraper Behaviour ──────────────────────────────────────────────────────────
+SCROLL_ITERATIONS   = 50        # Number of scroll steps per run (~8 listings each)
+SCROLL_PAUSE_MS     = 5_000     # Milliseconds to wait between scrolls
+PAGE_LOAD_TIMEOUT   = 15_000    # ms — how long to wait for the listing selector
+HEADLESS            = True      # Set False to watch the browser during debugging
+JITTER_SECONDS      = (30, 120) # Random extra delay added between runs (min, max)
+
+# ── Scheduler ─────────────────────────────────────────────────────────────────
+SCRAPE_INTERVAL_HOURS = 4       # How often to run (hours)
+
+# ── Image Downloads ────────────────────────────────────────────────────────────
+DOWNLOAD_IMAGES     = True      # Master toggle
+IMAGE_TIMEOUT_S     = 10        # Seconds before an image download is abandoned
+
+# ── Browser Fingerprint ────────────────────────────────────────────────────────
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36"
+)
+
+# ── Recommender Settings ──────────────────────────────────────────────────────
+OLLAMA_MODEL       = "qwen3.5:9b"
+
+# How many saved-listing images to include when building the profile.
+# More = richer profile, but slower + more VRAM. 12 is a good balance.
+MAX_PROFILE_IMAGES = 25
+
+# Score threshold above which a listing is considered "recommended"
+RECOMMEND_THRESHOLD = 7

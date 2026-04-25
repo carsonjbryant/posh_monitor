@@ -1,0 +1,262 @@
+"""
+backfill_images.py — Revisit listing detail pages to recover any missing fields.
+
+Targets listings where ANY of the following are absent:
+  - local_image
+  - image_url
+  - title
+  - price
+  - post_url
+
+Run once manually:
+    python backfill_images.py
+
+Flags:
+    --dry-run   Print what would be updated without writing to DB
+    --limit N   Only process the first N listings (useful for testing)
+"""
+
+import argparse
+import asyncio
+import logging
+import re
+import sqlite3
+from bs4 import BeautifulSoup
+from playwright.async_api import async_playwright
+
+from config import DB_PATH
+from storage import _download_image
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+log = logging.getLogger("backfill")
+
+
+# ── Extraction helpers ─────────────────────────────────────────────────────────
+
+def extract_image_url(soup: BeautifulSoup) -> str | None:
+    """
+    Extract the best primary image URL from a parsed Poshmark listing page.
+    Prefers <source srcset> inside <picture>, falls back to <img src>.
+    """
+    picture = soup.find("picture")
+    if picture:
+        for source in picture.find_all("source"):
+            srcset = source.get("srcset")
+            if srcset:
+                first_url = srcset.split(",")[0].strip().split(" ")[0].strip()
+                if first_url:
+                    return first_url
+        img = picture.find("img")
+        if img and img.get("src"):
+            return img["src"]
+
+    # Fallback: any Cloudfront image URL on the page
+    img = soup.find("img", src=re.compile(r"di2ponv0v5otw\.cloudfront\.net"))
+    if img and img.get("src"):
+        return img["src"]
+
+    return None
+
+
+def extract_title(soup: BeautifulSoup) -> str | None:
+    """
+    Extract listing title from the detail page.
+    Poshmark renders it in an <h1> or a specific title class.
+    """
+    # Strategy 1: <h1> with a title class
+    for candidate in [
+        soup.find("h1"),
+        soup.find(class_=re.compile(r"title", re.I)),
+        soup.find("meta", {"property": "og:title"}),
+    ]:
+        if candidate is None:
+            continue
+        # og:title is a meta tag — read the content attribute
+        if candidate.name == "meta":
+            val = candidate.get("content", "").strip()
+        else:
+            val = candidate.get_text(strip=True)
+        if val and len(val) > 3:
+            return val
+
+    return None
+
+
+def extract_price(soup: BeautifulSoup) -> float | None:
+    """
+    Extract the listed price from the detail page.
+    Looks for common price patterns: '$24', '24.00', etc.
+    """
+    # Strategy 1: og:price meta tag (most reliable)
+    og_price = soup.find("meta", {"property": "product:price:amount"})
+    if og_price and og_price.get("content"):
+        try:
+            return float(og_price["content"])
+        except ValueError:
+            pass
+
+    # Strategy 2: any element whose text looks like a dollar amount
+    price_pattern = re.compile(r"^\$?\d+(\.\d{1,2})?$")
+    for tag in soup.find_all(string=price_pattern):
+        raw = tag.strip().replace("$", "").replace(",", "")
+        try:
+            val = float(raw)
+            if 1 <= val <= 10_000:   # sanity range — ignore obviously wrong values
+                return val
+        except ValueError:
+            continue
+
+    return None
+
+
+def extract_post_url(soup: BeautifulSoup, listing_id: str) -> str | None:
+    """
+    Extract the canonical post URL from the detail page.
+    Falls back to constructing it from the listing_id if og:url is absent.
+    """
+    og_url = soup.find("meta", {"property": "og:url"})
+    if og_url and og_url.get("content"):
+        return og_url["content"].strip()
+
+    # Fallback: reconstruct from the <a> that contains the listing_id in its href
+    link = soup.find("a", href=re.compile(listing_id))
+    if link:
+        href = link["href"]
+        if href.startswith("http"):
+            return href
+        return f"https://poshmark.com{href}"
+
+    return None
+
+
+def extract_all_fields(html: str, listing_id: str) -> dict:
+    """
+    Parse a listing detail page and return a dict of recoverable fields.
+    Values are None if extraction failed.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    return {
+        "image_url": extract_image_url(soup),
+        "title":     extract_title(soup),
+        "price":     extract_price(soup),
+        "post_url":  extract_post_url(soup, listing_id),
+    }
+
+
+# ── Main backfill logic ────────────────────────────────────────────────────────
+
+async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+
+    # Fetch all listings missing ANY recoverable field
+    rows = conn.execute(
+        """
+        SELECT listing_id, title, price, post_url, image_url, local_image
+          FROM listings
+         WHERE (local_image IS NULL OR local_image = '')
+            OR (image_url  IS NULL OR image_url  = '')
+            OR (title      IS NULL OR title      = '')
+            OR (price      IS NULL)
+            OR (post_url   IS NULL OR post_url   = '')
+         ORDER BY scraped_at DESC
+        """
+    ).fetchall()
+
+    if limit:
+        rows = rows[:limit]
+
+    log.info("Found %d listings with at least one missing field", len(rows))
+    if dry_run:
+        log.info("DRY RUN — no changes will be written")
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+
+        for i, row in enumerate(rows, 1):
+            listing_id = row["listing_id"]
+            # Always construct the detail URL from the listing_id
+            detail_url = f"https://poshmark.com/listing/{listing_id}"
+
+            log.info("[%d/%d] Processing %s", i, len(rows), listing_id)
+
+            try:
+                page = await browser.new_page()
+                await page.goto(detail_url, wait_until="networkidle", timeout=20_000)
+                html = await page.content()
+                await page.close()
+            except Exception as exc:
+                log.error("  ✗ Failed to load page: %s", exc)
+                continue
+
+            # Extract all fields from the detail page
+            extracted = extract_all_fields(html, listing_id)
+
+            # Decide which fields actually need updating
+            updates: dict = {}
+
+            if not row["title"] and extracted["title"]:
+                updates["title"] = extracted["title"]
+                log.info("  title    → %s", extracted["title"][:60])
+
+            if not row["price"] and extracted["price"] is not None:
+                updates["price"] = extracted["price"]
+                log.info("  price    → $%.0f", extracted["price"])
+
+            if not row["post_url"] and extracted["post_url"]:
+                updates["post_url"] = extracted["post_url"]
+                log.info("  post_url → %s", extracted["post_url"])
+
+            if not row["image_url"] and extracted["image_url"]:
+                updates["image_url"] = extracted["image_url"]
+                log.info("  image_url found")
+
+            # Download image if we have a URL but no local file
+            effective_image_url = updates.get("image_url") or row["image_url"]
+            if effective_image_url and not row["local_image"]:
+                if not dry_run:
+                    local_image = _download_image(listing_id, effective_image_url)
+                    if local_image:
+                        updates["local_image"] = local_image
+                        log.info("  image    → %s", local_image)
+                    else:
+                        log.warning("  ✗ Image download failed")
+                else:
+                    log.info("  [dry-run] would download image from %s", effective_image_url)
+
+            if not updates:
+                log.info("  — nothing recoverable on this page")
+                continue
+
+            if dry_run:
+                log.info("  [dry-run] would update: %s", list(updates.keys()))
+                continue
+
+            # Write updates to DB
+            set_clause = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(
+                f"UPDATE listings SET {set_clause} WHERE listing_id = ?",
+                [*updates.values(), listing_id],
+            )
+            conn.commit()
+            log.info("  ✓ Updated %d field(s)", len(updates))
+
+        await browser.close()
+
+    conn.close()
+    log.info("Backfill complete")
+
+
+# ── CLI ────────────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Backfill missing listing fields from detail pages")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing to DB")
+    parser.add_argument("--limit",   type=int, default=None, help="Only process first N listings")
+    args = parser.parse_args()
+
+    asyncio.run(backfill(dry_run=args.dry_run, limit=args.limit))

@@ -2,13 +2,13 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-# Project Overview
+## Project Overview
 
 **Poshmark XXS Shirt Monitor** — A Python scraper that monitors Poshmark.com for new XXS shirts in the Men's category, using Playwright browser automation, BeautifulSoup parsing, SQLite storage, and an Ollama-powered AI recommender system.
 
 ## Architecture
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────┐
 │                        main.py                                  │
 │         (entrypoint: scrape + scheduler orchestration)          │
@@ -53,7 +53,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Key Files
 
 | File | Purpose |
-|------|---------|
+| ------ | --------- |
 | `main.py` | Entry point. Run `python main.py` to scrape immediately + start scheduler. `--once` for single run. `--schedule` to start scheduler only. |
 | `scraper.py` | Playwright automation: launches browser, performs 50 scroll iterations (~8 listings each), saves HTML. |
 | `parser.py` | BeautifulSoup-based HTML parsing. Extracts listing_id, title, price, size, NWT flag, image_url. Pure Python — easy to test in isolation. |
@@ -127,6 +127,7 @@ RECOMMEND_THRESHOLD = 7          # Score threshold for "recommended"
 ## Database Schema
 
 **listings** table:
+
 - `listing_id` (PK) — Poshmark's unique listing identifier
 - `lister_id` — Seller's user ID
 - `title`, `price`, `size`, `is_nwt`, `title_says_nwt`
@@ -136,6 +137,7 @@ RECOMMEND_THRESHOLD = 7          # Score threshold for "recommended"
 - `scraped_at`, `first_seen_at`
 
 **scrape_runs** table:
+
 - `id` (PK) — Run number
 - `started_at`, `finished_at`
 - `new_listings`, `total_scraped`

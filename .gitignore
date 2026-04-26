@@ -1,4 +1,5 @@
 CLAUDE.md
+.claude/
 data/
 ignore/
 __pycache__/

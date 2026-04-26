@@ -83,6 +83,11 @@ def api_listings():
         conditions.append("interested = ?")
         params.append(int(interested))
 
+    downvoted = request.args.get("downvoted")
+    if downvoted in ("0", "1"):
+        conditions.append("downvoted = ?")
+        params.append(int(downvoted))
+
     if min_price is not None:
         conditions.append("price >= ?")
         params.append(min_price)
@@ -1409,6 +1414,14 @@ HTML_TEMPLATE = r"""
       </select>
     </div>
     <div class="filter-group">
+      <span class="filter-label">Downvoted</span>
+      <select id="f-downvoted">
+        <option value="" selected>All</option>
+        <option value="1">Yes</option>
+        <option value="0">No</option>
+      </select>
+    </div>
+    <div class="filter-group">
       <span class="filter-label">Since</span>
       <select id="f-since">
         <option value="all" selected>All time</option>
@@ -1684,6 +1697,7 @@ function buildFilterParams() {
   if (val('f-nwt') !== '')      params.set('nwt',        val('f-nwt'));
   if (val('f-reviewed') !== '') params.set('reviewed',   val('f-reviewed'));
   if (val('f-interested') !== '')params.set('interested',val('f-interested'));
+  if (val('f-downvoted') !== '')params.set('downvoted', val('f-downvoted'));
   if (val('f-since') !== 'all') params.set('since',  val('f-since'));
   if (val('f-sort') !== 'newest') params.set('sort',  val('f-sort'));
   if (val('f-score') !== '')    params.set('score',  val('f-score'));

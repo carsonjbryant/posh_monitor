@@ -100,6 +100,10 @@ DOWNVOTED (explicitly rejected) listings to extract a precise taste profile.
 Downvoted listings are strong negative signals — weigh them heavily when
 populating avoided_brands and avoided_styles.
 
+User notes are strong preference signals. "Love the fabric" means they value
+material quality. "Too boxy" means they prefer fitted fits. Use notes to infer
+preferences that titles alone cannot reveal.
+
 Return ONLY a valid JSON object with these exact keys:
 {
   "preferred_brands":     ["list", "of", "brands", "ranked by frequency in liked"],
@@ -123,7 +127,7 @@ def _saved_listings_for_profile() -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
             """
-            SELECT listing_id, title, price, size, is_nwt, local_image
+            SELECT listing_id, title, price, size, is_nwt, local_image, notes
               FROM listings
              WHERE interested = 1
              ORDER BY scraped_at DESC
@@ -137,7 +141,7 @@ def _downvoted_listings_for_profile() -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
             """
-            SELECT listing_id, title, price, size, is_nwt, local_image
+            SELECT listing_id, title, price, size, is_nwt, local_image, notes
               FROM listings
              WHERE downvoted = 1
              ORDER BY scraped_at DESC
@@ -159,6 +163,8 @@ def _profile_is_stale() -> bool:
         meta             = cached.get("_meta", {})
         cached_saved     = meta.get("saved_count",     0)
         cached_downvoted = meta.get("downvoted_count", 0)
+        cached_sn        = meta.get("saved_notes_count",     0)
+        cached_dn        = meta.get("downvoted_notes_count", 0)
         with _connect() as conn:
             current_saved = conn.execute(
                 "SELECT COUNT(*) FROM listings WHERE interested = 1"
@@ -166,7 +172,14 @@ def _profile_is_stale() -> bool:
             current_downvoted = conn.execute(
                 "SELECT COUNT(*) FROM listings WHERE downvoted = 1"
             ).fetchone()[0]
-        return (current_saved > cached_saved) or (current_downvoted > cached_downvoted)
+            cur_sn = conn.execute(
+                "SELECT COUNT(*) FROM listings WHERE interested = 1 AND notes != ''"
+            ).fetchone()[0]
+            cur_dn = conn.execute(
+                "SELECT COUNT(*) FROM listings WHERE downvoted = 1 AND notes != ''"
+            ).fetchone()[0]
+        return (current_saved > cached_saved) or (current_downvoted > cached_downvoted) \
+            or (cur_sn != cached_sn) or (cur_dn != cached_dn)
     except Exception:
         return True
 
@@ -199,29 +212,33 @@ def build_taste_profile(force: bool = False) -> dict:
     )]
     images_b64 = []
 
-    # Liked listings
+    # Liked listings — sort so most informative notes appear first
+    saved.sort(key=lambda x: len(x.get("notes") or ""), reverse=True)
     lines.append("=== LIKED (saved) ===")
     for i, item in enumerate(saved, 1):
         nwt_tag = " [NWT]" if item["is_nwt"] else ""
         price   = f"${item['price']:.0f}" if item["price"] else "no price"
+        note_text = f" | Note: {item['notes']}" if item.get("notes") else ""
         lines.append(
             f"{i}. {item['title'] or '(no title)'} — {price} — "
-            f"Size {item['size'] or '?'}{nwt_tag}"
+            f"Size {item['size'] or '?'}{nwt_tag}{note_text}"
         )
         if len(images_b64) < MAX_PROFILE_IMAGES:
             b64 = _load_image_b64(item["local_image"])
             if b64:
                 images_b64.append(b64)
 
-    # Downvoted listings (capped at same limit for balance)
+    # Downvoted listings — sort so most informative notes appear first
+    downvoted.sort(key=lambda x: len(x.get("notes") or ""), reverse=True)
     if downvoted:
         lines.append("\n=== DOWNVOTED (disliked) ===")
         for i, item in enumerate(downvoted, 1):
             nwt_tag = " [NWT]" if item["is_nwt"] else ""
             price   = f"${item['price']:.0f}" if item["price"] else "no price"
+            note_text = f" | Note: {item['notes']}" if item.get("notes") else ""
             lines.append(
                 f"{i}. {item['title'] or '(no title)'} — {price} — "
-                f"Size {item['size'] or '?'}{nwt_tag}"
+                f"Size {item['size'] or '?'}{nwt_tag}{note_text}"
             )
             if len(images_b64) < MAX_PROFILE_IMAGES * 2:
                 b64 = _load_image_b64(item["local_image"])
@@ -268,10 +285,12 @@ def build_taste_profile(force: bool = False) -> dict:
     # Cache to disk with metadata
     cache_obj = {
         "_meta": {
-            "generated_at":   datetime.now(timezone.utc).isoformat(),
-            "saved_count":    len(saved),
-            "downvoted_count": len(downvoted),
-            "model":          OLLAMA_MODEL,
+            "generated_at":       datetime.now(timezone.utc).isoformat(),
+            "saved_count":        len(saved),
+            "downvoted_count":    len(downvoted),
+            "saved_notes_count":  len([s for s in saved if s.get("notes")]),
+            "downvoted_notes_count": len([d for d in downvoted if d.get("notes")]),
+            "model":              OLLAMA_MODEL,
         },
         "profile": profile,
     }
@@ -288,6 +307,11 @@ SCORE_SYSTEM = """
 You are a personal fashion recommender. You will be given a user's taste profile
 and a single new clothing listing. Score how well the listing matches the user's taste.
 
+You may also be given reference notes the user wrote on saved listings.
+Use these to compare the new listing against explicit preferences the
+user has stated. A note like "love the fabric" on a similar item means
+fabric quality matters to this user.
+
 Return ONLY a valid JSON object:
 {
   "score": <integer 0-10>,
@@ -298,6 +322,7 @@ No commentary, no markdown, no explanation. JSON only."""
 SCORE_USER = """User taste profile:
 {profile_json}
 
+{reference_notes}
 New listing to score:
   Title: {title}
   Price: {price}
@@ -305,6 +330,17 @@ New listing to score:
   NWT: {is_nwt}
 
 Score this listing against the user's taste profile."""
+
+
+def _top_notes_for_scoring(limit: int = 25) -> list[tuple[str, str]]:
+    """Return up to N (title, notes) pairs from saved listings with non-empty notes."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT title, notes FROM listings WHERE interested = 1 AND notes != '' "
+            "ORDER BY LENGTH(notes) DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [(dict(r)["title"], dict(r)["notes"]) for r in rows]
 
 
 def _listings_to_score(limit: int | None = None) -> list[dict]:
@@ -351,6 +387,15 @@ def score_listings(
     log.info("Scoring %d listings …", len(listings))
     profile_json = json.dumps(profile, ensure_ascii=False)
 
+    # Fetch reference notes once — reused for every listing
+    top_notes = _top_notes_for_scoring()
+    if top_notes:
+        notes_section = "For reference, here are notes the user wrote on saved listings:\n"
+        for title, note in top_notes:
+            notes_section += f'  "{title[:80]}...": {note}\n'
+    else:
+        notes_section = ""
+
     scored = 0
     skipped = 0
 
@@ -360,11 +405,12 @@ def score_listings(
 
         price_str = f"${item['price']:.0f}" if item["price"] else "unknown"
         user_text = SCORE_USER.format(
-            profile_json = profile_json,
-            title        = item["title"] or "(no title)",
-            price        = price_str,
-            size         = item["size"] or "unknown",
-            is_nwt       = "Yes" if item["is_nwt"] else "No",
+            profile_json    = profile_json,
+            reference_notes = notes_section,
+            title           = item["title"] or "(no title)",
+            price           = price_str,
+            size            = item["size"] or "unknown",
+            is_nwt          = "Yes" if item["is_nwt"] else "No",
         )
 
         message = {"role": "user", "content": user_text}

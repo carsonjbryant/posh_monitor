@@ -28,6 +28,7 @@ def parse_listings(html: str) -> list[dict]:
         title_says_nwt  bool — True if "nwt" appears anywhere in the title text
         post_url        str  — Absolute URL to the listing page
         image_url       str  — URL of the primary listing image
+        description     str  — Full listing description (None during tile scrape)
         scraped_at      str  — ISO-8601 UTC timestamp of extraction
     """
     soup = BeautifulSoup(html, "lxml")
@@ -116,5 +117,6 @@ def _extract_tile(tile) -> dict | None:
         "title_says_nwt": title_says_nwt,
         "post_url":       post_url,
         "image_url":      image_url,
+        "description":    None,
         "scraped_at":     datetime.now(timezone.utc).isoformat(),
     }

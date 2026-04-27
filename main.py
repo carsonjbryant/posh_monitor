@@ -18,10 +18,7 @@ import scheduler as sched
 from scraper import fetch_search_html
 from parser import parse_listings
 from backfill_images import backfill as run_backfill
-
-# Max listings the backfill will attempt to fix per scrape cycle.
-# Keeps each run bounded — stragglers are caught on the next cycle.
-BACKFILL_LIMIT_PER_RUN = 200
+from config import BACKFILL_LIMIT_PER_RUN
 
 # ── Logging setup ──────────────────────────────────────────────────────────────
 logging.basicConfig(

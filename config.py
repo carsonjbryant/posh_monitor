@@ -46,6 +46,11 @@ USER_AGENT = (
     "Chrome/124.0.0.0 Safari/537.36"
 )
 
+# ── Backfill ───────────────────────────────────────────────────────────────────
+# Max listings the backfill will attempt to fix per scrape cycle.
+# Keeps each run bounded — stragglers are caught on the next cycle.
+BACKFILL_LIMIT_PER_RUN = 50
+
 # ── Recommender Settings ──────────────────────────────────────────────────────
 OLLAMA_MODEL       = "qwen3.5:9b"
 

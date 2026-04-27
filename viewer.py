@@ -12,8 +12,10 @@ Then open http://localhost:5000 in your browser.
 import argparse
 import asyncio
 import json
+import logging
 import random
 import sqlite3
+import sys
 import threading
 from pathlib import Path
 
@@ -22,6 +24,20 @@ from flask import Flask, jsonify, render_template_string, request, send_from_dir
 from config import DB_PATH, IMAGE_DIR, DATA_DIR
 
 SESSION_FILE = DATA_DIR / "posh_session.json"
+
+# ── Logging setup ──────────────────────────────────────────────────────────────
+# Writes to both stdout and data/monitor_viewer.log so recommender logs are
+# captured even when run from a Flask background thread.
+_MONITOR_LOG = DATA_DIR / "monitor_viewer.log"
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(_MONITOR_LOG, encoding="utf-8"),
+    ],
+)
 
 app = Flask(__name__)
 
@@ -48,6 +64,8 @@ def _ensure_review_columns():
             conn.execute("ALTER TABLE listings ADD COLUMN notes TEXT DEFAULT ''")
         if "downvoted" not in existing:
             conn.execute("ALTER TABLE listings ADD COLUMN downvoted INTEGER DEFAULT 0")
+        if "description" not in existing:
+            conn.execute("ALTER TABLE listings ADD COLUMN description TEXT DEFAULT NULL")
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
@@ -139,7 +157,7 @@ def api_listings():
         SELECT listing_id, lister_id, title, price, size,
                is_nwt, title_says_nwt, post_url, image_url,
                local_image, scraped_at, first_seen_at,
-               reviewed, interested, notes,
+               reviewed, interested, notes, description,
                score, score_reason, downvoted
           FROM listings
          {where}

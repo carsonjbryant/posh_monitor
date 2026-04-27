@@ -3,7 +3,6 @@ storage.py — SQLite persistence and local image downloading.
 Uses Python's built-in sqlite3 so there are no extra ORM dependencies.
 """
 
-import hashlib
 import logging
 import sqlite3
 import urllib.request
@@ -29,7 +28,8 @@ CREATE TABLE IF NOT EXISTS listings (
     image_url       TEXT,
     local_image     TEXT,                          -- relative path inside data/images/
     scraped_at      TEXT NOT NULL,
-    first_seen_at   TEXT NOT NULL
+    first_seen_at   TEXT NOT NULL,
+    description     TEXT
 );
 """
 
@@ -96,18 +96,23 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
                 INSERT INTO listings
                     (listing_id, lister_id, title, price, size,
                     is_nwt, title_says_nwt, post_url,
-                    image_url, local_image, scraped_at, first_seen_at)
+                    image_url, local_image, scraped_at, first_seen_at,
+                    description)
                 VALUES
                     (:listing_id, :lister_id, :title, :price, :size,
                     :is_nwt, :title_says_nwt, :post_url,
-                    :image_url, :local_image, :scraped_at, :scraped_at)
+                    :image_url, :local_image, :scraped_at, :scraped_at,
+                    :description)
                 ON CONFLICT(listing_id) DO UPDATE SET
                     image_url   = CASE WHEN excluded.image_url IS NOT NULL
                                     AND (listings.image_url IS NULL OR listings.image_url = '')
                                     THEN excluded.image_url ELSE listings.image_url END,
                     local_image = CASE WHEN excluded.local_image IS NOT NULL
                                     AND (listings.local_image IS NULL OR listings.local_image = '')
-                                    THEN excluded.local_image ELSE listings.local_image END
+                                    THEN excluded.local_image ELSE listings.local_image END,
+                    description = CASE WHEN excluded.description IS NOT NULL
+                                    AND (listings.description IS NULL OR listings.description = '')
+                                    THEN excluded.description ELSE listings.description END
                 """,
                 {**item, "local_image": local_image},
             )

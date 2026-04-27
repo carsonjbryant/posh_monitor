@@ -7,6 +7,7 @@ Targets listings where ANY of the following are absent:
   - title
   - price
   - post_url
+  - description
 
 Run once manually:
     python backfill_images.py
@@ -133,6 +134,18 @@ def extract_post_url(soup: BeautifulSoup, listing_id: str) -> str | None:
     return None
 
 
+def extract_description(soup: BeautifulSoup) -> str | None:
+    """
+    Extract listing description text from the detail page.
+    Poshmark wraps it in <div class="listing__description fw--light">.
+    """
+    desc_div = soup.find("div", class_=re.compile(r"listing__description"))
+    if desc_div:
+        text = desc_div.get_text(strip=True)
+        return text if text else None
+    return None
+
+
 def extract_all_fields(html: str, listing_id: str) -> dict:
     """
     Parse a listing detail page and return a dict of recoverable fields.
@@ -140,10 +153,11 @@ def extract_all_fields(html: str, listing_id: str) -> dict:
     """
     soup = BeautifulSoup(html, "lxml")
     return {
-        "image_url": extract_image_url(soup),
-        "title":     extract_title(soup),
-        "price":     extract_price(soup),
-        "post_url":  extract_post_url(soup, listing_id),
+        "image_url":     extract_image_url(soup),
+        "title":         extract_title(soup),
+        "price":         extract_price(soup),
+        "post_url":      extract_post_url(soup, listing_id),
+        "description":   extract_description(soup),
     }
 
 
@@ -156,13 +170,14 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
     # Fetch all listings missing ANY recoverable field
     rows = conn.execute(
         """
-        SELECT listing_id, title, price, post_url, image_url, local_image
+        SELECT listing_id, title, price, post_url, image_url, local_image, description
           FROM listings
          WHERE (local_image IS NULL OR local_image = '')
             OR (image_url  IS NULL OR image_url  = '')
             OR (title      IS NULL OR title      = '')
             OR (price      IS NULL)
             OR (post_url   IS NULL OR post_url   = '')
+            OR (description IS NULL OR description = '')
          ORDER BY scraped_at DESC
         """
     ).fetchall()
@@ -214,6 +229,10 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
             if not row["image_url"] and extracted["image_url"]:
                 updates["image_url"] = extracted["image_url"]
                 log.info("  image_url found")
+
+            if not row["description"] and extracted["description"]:
+                updates["description"] = extracted["description"]
+                log.info("  description  → %s", extracted["description"][:80])
 
             # Download image if we have a URL but no local file
             effective_image_url = updates.get("image_url") or row["image_url"]

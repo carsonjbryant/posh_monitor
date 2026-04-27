@@ -82,6 +82,8 @@ def _ensure_score_columns() -> None:
             conn.execute("ALTER TABLE listings ADD COLUMN score REAL DEFAULT NULL")
         if "score_reason" not in existing:
             conn.execute("ALTER TABLE listings ADD COLUMN score_reason TEXT DEFAULT NULL")
+        if "description" not in existing:
+            conn.execute("ALTER TABLE listings ADD COLUMN description TEXT DEFAULT NULL")
 
 
 # ── Image helpers ──────────────────────────────────────────────────────────────
@@ -134,7 +136,7 @@ def _saved_listings_for_profile() -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
             """
-            SELECT listing_id, title, price, size, is_nwt, local_image, notes
+            SELECT listing_id, title, price, size, is_nwt, local_image, notes, description
               FROM listings
              WHERE interested = 1
              ORDER BY scraped_at DESC
@@ -148,7 +150,7 @@ def _downvoted_listings_for_profile() -> list[dict]:
     with _connect() as conn:
         rows = conn.execute(
             """
-            SELECT listing_id, title, price, size, is_nwt, local_image, notes
+            SELECT listing_id, title, price, size, is_nwt, local_image, notes, description
               FROM listings
              WHERE downvoted = 1
              ORDER BY scraped_at DESC
@@ -234,9 +236,15 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         nwt_tag = " [NWT]" if item["is_nwt"] else ""
         price   = f"${item['price']:.0f}" if item["price"] else "no price"
         note_text = f" | Note: {item['notes']}" if item.get("notes") else ""
+        desc_text = ""
+        if item.get("description"):
+            desc = item["description"][:200]
+            if len(item["description"]) > 200:
+                desc += "..."
+            desc_text = f" | Desc: {desc}"
         lines.append(
             f"{i}. {item['title'] or '(no title)'} — {price} — "
-            f"Size {item['size'] or '?'}{nwt_tag}{note_text}"
+            f"Size {item['size'] or '?'}{nwt_tag}{note_text}{desc_text}"
         )
         if len(images_b64) < MAX_PROFILE_IMAGES:
             b64 = _load_image_b64(item["local_image"])
@@ -253,9 +261,15 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
             nwt_tag = " [NWT]" if item["is_nwt"] else ""
             price   = f"${item['price']:.0f}" if item["price"] else "no price"
             note_text = f" | Note: {item['notes']}" if item.get("notes") else ""
+            desc_text = ""
+            if item.get("description"):
+                desc = item["description"][:200]
+                if len(item["description"]) > 200:
+                    desc += "..."
+                desc_text = f" | Desc: {desc}"
             lines.append(
                 f"{i}. {item['title'] or '(no title)'} — {price} — "
-                f"Size {item['size'] or '?'}{nwt_tag}{note_text}"
+                f"Size {item['size'] or '?'}{nwt_tag}{note_text}{desc_text}"
             )
             if len(images_b64) < MAX_PROFILE_IMAGES * 2:
                 b64 = _load_image_b64(item["local_image"])
@@ -273,14 +287,14 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         log.info("Attaching %d images to profile prompt", len(images_b64))
 
     try:
-        response = ollama.chat(
+        client = ollama.Client(timeout=TASTE_PROFILE_TIMEOUT_S)
+        response = client.chat(
             model=OLLAMA_MODEL,
             messages=[
                 {"role": "system", "content": PROFILE_SYSTEM},
                 message,
             ],
             options={"temperature": 0.1},
-            timeout=TASTE_PROFILE_TIMEOUT_S,
             think=False,
         )
         raw = response["message"]["content"].strip()
@@ -350,6 +364,7 @@ New listing to score:
   Price: {price}
   Size: {size}
   NWT: {is_nwt}
+  Description: {description}
 
 Score this listing against the user's taste profile."""
 
@@ -368,7 +383,7 @@ def _top_notes_for_scoring(limit: int = 25) -> list[tuple[str, str]]:
 def _listings_to_score(limit: int | None = None) -> list[dict]:
     """Fetch listings that have not yet been scored and are not downvoted."""
     sql = """
-        SELECT listing_id, title, price, size, is_nwt, local_image
+        SELECT listing_id, title, price, size, is_nwt, local_image, description
           FROM listings
          WHERE score IS NULL
            AND (downvoted IS NULL OR downvoted = 0)
@@ -426,6 +441,9 @@ def score_listings(
             progress_cb(i, len(listings))
 
         price_str = f"${item['price']:.0f}" if item["price"] else "unknown"
+        desc = item.get("description") or ""
+        if desc and len(desc) > 200:
+            desc = desc[:200] + "..."
         user_text = SCORE_USER.format(
             profile_json    = profile_json,
             reference_notes = notes_section,
@@ -433,6 +451,7 @@ def score_listings(
             price           = price_str,
             size            = item["size"] or "unknown",
             is_nwt          = "Yes" if item["is_nwt"] else "No",
+            description     = desc,
         )
 
         message = {"role": "user", "content": user_text}
@@ -443,14 +462,14 @@ def score_listings(
             message["images"] = [b64]
 
         try:
-            response = ollama.chat(
+            client = ollama.Client(timeout=SCORING_TIMEOUT_S)
+            response = client.chat(
                 model=OLLAMA_MODEL,
                 messages=[
                     {"role": "system", "content": SCORE_SYSTEM},
                     message,
                 ],
                 options={"temperature": 0.1},
-                timeout=SCORING_TIMEOUT_S,
                 think=False,
             )
             raw = response["message"]["content"].strip()
@@ -508,11 +527,14 @@ def run_recommender(
     """
     _ensure_score_columns()
 
-    # Install StreamHandler so logs are visible when imported as a module.
-    if not log.handlers:
-        log.handlers.clear()
-        log.addHandler(logging.StreamHandler(sys.stdout))
-        log.setLevel(logging.INFO)
+    # Install a StreamHandler on the root logger if no handlers exist yet
+    # (i.e. when run as CLI). When imported from viewer.py, the root logger
+    # already has stdout + FileHandler from viewer.py's basicConfig, so we
+    # let the recommender logger propagate there instead of duplicating.
+    root_logger = logging.getLogger()
+    if not root_logger.handlers:
+        root_logger.addHandler(logging.StreamHandler(sys.stdout))
+        root_logger.setLevel(logging.INFO)
 
     profile = build_taste_profile(force=force_profile, progress_cb=progress_cb)
     if not profile:

@@ -423,7 +423,14 @@ def api_recommend():
             def _progress(current, total):
                 _recommender_state["progress"] = current
                 _recommender_state["total"]    = total
-                _recommender_state["message"]  = f"Scoring listing {current} of {total}…"
+                if current == 0:
+                    _recommender_state["message"] = "Building taste profile…"
+                elif current > _recommender_state.get("_last_total", 0):
+                    _recommender_state["_phase"] = "scoring"
+                    _recommender_state["message"] = f"Scoring listing {current} of {total}…"
+                else:
+                    _recommender_state["message"] = f"Building taste profile: {current}/{total} listings…"
+                _recommender_state["_last_total"] = total
 
             result = run_recommender(
                 force_profile=force_p,

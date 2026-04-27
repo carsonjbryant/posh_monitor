@@ -55,3 +55,7 @@ MAX_PROFILE_IMAGES = 25
 
 # Score threshold above which a listing is considered "recommended"
 RECOMMEND_THRESHOLD = 7
+
+# Ollama API timeouts (seconds) — increase if your model is slow, decrease to fail fast
+TASTE_PROFILE_TIMEOUT_S = 120
+SCORING_TIMEOUT_S       = 60

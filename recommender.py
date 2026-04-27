@@ -23,14 +23,20 @@ import base64
 import json
 import logging
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import ollama
 
-from config import DB_PATH, DATA_DIR, IMAGE_DIR, OLLAMA_MODEL, MAX_PROFILE_IMAGES, RECOMMEND_THRESHOLD
+from config import (
+    DB_PATH, DATA_DIR, IMAGE_DIR, OLLAMA_MODEL,
+    MAX_PROFILE_IMAGES, RECOMMEND_THRESHOLD,
+    TASTE_PROFILE_TIMEOUT_S, SCORING_TIMEOUT_S,
+)
 
 log = logging.getLogger(__name__)
+log.addHandler(logging.NullHandler())
 
 # ── Configuration ──────────────────────────────────────────────────────────────
 
@@ -55,6 +61,7 @@ def _unload_model() -> None:
 # ── Image helpers ──────────────────────────────────────────────────────────────
 
 PROFILE_FILE = DATA_DIR / "taste_profile.json"
+_last_build_error: str | None = None
 
 # ── DB helpers ─────────────────────────────────────────────────────────────────
 
@@ -184,7 +191,7 @@ def _profile_is_stale() -> bool:
         return True
 
 
-def build_taste_profile(force: bool = False) -> dict:
+def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
     """
     Build (or load from cache) the user's taste profile.
     Returns the profile dict.
@@ -192,19 +199,27 @@ def build_taste_profile(force: bool = False) -> dict:
     if not force and not _profile_is_stale():
         log.info("Taste profile is current — loading from cache")
         cached = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
-        return cached.get("profile", {})
+        profile = cached.get("profile", {})
+        if not profile:
+            _last_build_error = "cached profile is empty or missing 'profile' key"
+        return profile
 
     saved     = _saved_listings_for_profile()
     downvoted = _downvoted_listings_for_profile()
 
     if not saved:
-        log.warning("No saved listings found — cannot build taste profile")
+        _last_build_error = "no saved listings found — save at least one listing first"
+        log.warning(_last_build_error)
         return {}
 
     log.info(
         "Building taste profile from %d saved + %d downvoted listings …",
         len(saved), len(downvoted),
     )
+
+    total_items = len(saved) + len(downvoted)
+    if progress_cb:
+        progress_cb(0, total_items)
 
     # Build the user message header
     lines = [PROFILE_USER_HEADER.format(
@@ -227,6 +242,8 @@ def build_taste_profile(force: bool = False) -> dict:
             b64 = _load_image_b64(item["local_image"])
             if b64:
                 images_b64.append(b64)
+        if progress_cb:
+            progress_cb(i, total_items)
 
     # Downvoted listings — sort so most informative notes appear first
     downvoted.sort(key=lambda x: len(x.get("notes") or ""), reverse=True)
@@ -244,6 +261,8 @@ def build_taste_profile(force: bool = False) -> dict:
                 b64 = _load_image_b64(item["local_image"])
                 if b64:
                     images_b64.append(b64)
+            if progress_cb:
+                progress_cb(i + len(saved), total_items)
 
     user_text = "\n".join(lines)
 
@@ -261,7 +280,8 @@ def build_taste_profile(force: bool = False) -> dict:
                 message,
             ],
             options={"temperature": 0.1},
-            think=False
+            timeout=TASTE_PROFILE_TIMEOUT_S,
+            think=False,
         )
         raw = response["message"]["content"].strip()
 
@@ -275,11 +295,13 @@ def build_taste_profile(force: bool = False) -> dict:
         profile = json.loads(raw)
 
     except json.JSONDecodeError as exc:
-        log.error("Model returned invalid JSON for profile: %s", exc)
+        _last_build_error = f"LLM returned invalid JSON: {exc}"
+        log.error(_last_build_error)
         log.debug("Raw response: %s", raw)
         return {}
     except Exception as exc:
-        log.error("Ollama call failed during profile build: %s", exc)
+        _last_build_error = f"Ollama call failed: {exc}"
+        log.error(_last_build_error)
         return {}
 
     # Cache to disk with metadata
@@ -428,7 +450,8 @@ def score_listings(
                     message,
                 ],
                 options={"temperature": 0.1},
-                think=False
+                timeout=SCORING_TIMEOUT_S,
+                think=False,
             )
             raw = response["message"]["content"].strip()
 
@@ -485,11 +508,19 @@ def run_recommender(
     """
     _ensure_score_columns()
 
-    profile = build_taste_profile(force=force_profile)
+    # Install StreamHandler so logs are visible when imported as a module.
+    if not log.handlers:
+        log.handlers.clear()
+        log.addHandler(logging.StreamHandler(sys.stdout))
+        log.setLevel(logging.INFO)
+
+    profile = build_taste_profile(force=force_profile, progress_cb=progress_cb)
     if not profile:
+        error_msg = _last_build_error or "Could not build taste profile — do you have saved listings?"
+        _last_build_error = None
         return {
             "ok": False,
-            "error": "Could not build taste profile — do you have saved listings?",
+            "error": error_msg,
         }
 
     scored, skipped = score_listings(profile, limit=limit, progress_cb=progress_cb)

@@ -1258,6 +1258,27 @@ HTML_TEMPLATE = r"""
   }
   .focus-score strong { color: var(--gold); }
 
+  /* Focus description */
+  .focus-description {
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.85rem;
+    line-height: 1.55;
+    color: var(--ink);
+  }
+  .focus-description__label {
+    font-family: 'DM Mono', monospace;
+    font-size: 0.6rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ghost);
+    display: block;
+    margin-bottom: 0.35rem;
+  }
+  .focus-description__text {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
   /* ── Recommend button + progress ── */
   .btn-recommend {
     background: transparent;
@@ -1531,6 +1552,10 @@ HTML_TEMPLATE = r"""
 
       <div class="focus-date"  id="focus-date"></div>
       <div class="focus-score" id="focus-score" style="display:none"></div>
+      <div class="focus-description" id="focus-description" style="display:none">
+        <span class="focus-description__label">Description</span>
+        <span class="focus-description__text" id="focus-description-text"></span>
+      </div>
       <div class="focus-rule"></div>
 
       <div class="focus-actions">
@@ -1860,6 +1885,15 @@ function renderFocus() {
     } else {
       scoreEl.style.display = 'none';
     }
+  }
+
+  // Description
+  const descEl = document.getElementById('focus-description');
+  const descText = document.getElementById('focus-description-text');
+  if (descEl && descText) {
+    const d = item.description || '';
+    descText.textContent = d;
+    descEl.style.display = d ? 'block' : 'none';
   }
 
   document.getElementById('focus-notes').value       = item.notes || '';

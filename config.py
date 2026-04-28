@@ -56,11 +56,11 @@ OLLAMA_MODEL       = "qwen3.5:9b"
 
 # How many saved-listing images to include when building the profile.
 # More = richer profile, but slower + more VRAM. 12 is a good balance.
-MAX_PROFILE_IMAGES = 25
+MAX_PROFILE_IMAGES = 15
 
 # Score threshold above which a listing is considered "recommended"
 RECOMMEND_THRESHOLD = 7
 
 # Ollama API timeouts (seconds) — increase if your model is slow, decrease to fail fast
-TASTE_PROFILE_TIMEOUT_S = 120
+TASTE_PROFILE_TIMEOUT_S = 600
 SCORING_TIMEOUT_S       = 60

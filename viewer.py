@@ -21,7 +21,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string, request, send_from_directory
 
-from config import DB_PATH, IMAGE_DIR, DATA_DIR
+from config import DB_PATH, IMAGE_DIR, DATA_DIR, RECOMMEND_THRESHOLD
 
 SESSION_FILE = DATA_DIR / "posh_session.json"
 
@@ -72,7 +72,7 @@ def _ensure_review_columns():
 
 @app.route("/")
 def index():
-    return render_template_string(HTML_TEMPLATE)
+    return render_template_string(HTML_TEMPLATE, recommend_threshold=RECOMMEND_THRESHOLD)
 
 
 @app.route("/api/listings")
@@ -1591,6 +1591,11 @@ HTML_TEMPLATE = r"""
 
 <script>
 // ══════════════════════════════════════════════════════════════════
+// Config
+// ══════════════════════════════════════════════════════════════════
+const RECOMMEND_THRESHOLD = {{ recommend_threshold }};
+
+// ══════════════════════════════════════════════════════════════════
 // State
 // ══════════════════════════════════════════════════════════════════
 const noteTimers = {};
@@ -1821,7 +1826,7 @@ function buildCard(item, i) {
         ${item.interested ? `<span class="badge badge--interest">★ Saved</span>` : ''}
         ${item.reviewed   ? `<span class="badge badge--reviewed">Seen</span>` : ''}
       </div>
-      ${item.score != null ? `<div class="score-badge ${item.score >= 7 ? 'score-badge--high' : 'score-badge--mid'}">${Number(item.score).toFixed(0)}/10</div>` : ''}
+      ${item.score != null ? `<div class="score-badge ${item.score >= RECOMMEND_THRESHOLD ? 'score-badge--high' : 'score-badge--mid'}">${Number(item.score).toFixed(0)}/10</div>` : ''}
       ${item.downvoted ? `<div style="position:absolute;bottom:0.6rem;right:0.6rem;font-family:'DM Mono',monospace;font-size:0.58rem;letter-spacing:0.12em;background:var(--accent);color:#fff;padding:0.18rem 0.45rem;border-radius:1px">✕ DOWN</div>` : ''}
     </a>
     <div class="card__body">
@@ -1905,7 +1910,7 @@ function renderFocus() {
   const scoreEl = document.getElementById('focus-score');
   if (scoreEl) {
     if (item.score != null) {
-      const label = item.score >= 7 ? 'Recommended' : 'Score';
+      const label = item.score >= RECOMMEND_THRESHOLD ? 'Recommended' : 'Score';
       scoreEl.innerHTML = `<strong>${label}: ${Number(item.score).toFixed(0)}/10</strong>${item.score_reason ? ' — ' + esc(item.score_reason) : ''}`;
       scoreEl.style.display = 'block';
     } else {

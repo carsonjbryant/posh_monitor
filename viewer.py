@@ -758,11 +758,13 @@ HTML_TEMPLATE = r"""
   }
 
   .card__image-wrap {
+    display: block;
     position: relative;
     aspect-ratio: 3 / 4;
     overflow: hidden;
     background: var(--cream);
     cursor: pointer;
+    text-decoration: none;
   }
   .card__image-wrap img {
     width: 100%;
@@ -1534,7 +1536,10 @@ HTML_TEMPLATE = r"""
     <!-- Left: image -->
     <div class="focus-image" id="focus-img-wrap">
       <button class="focus-nav focus-nav--prev" id="btn-prev" onclick="focusNav(-1)">&#8592;</button>
-      <img id="focus-img" src="" alt="" style="display:none">
+      <a id="focus-img-link" href="" target="_blank" rel="noopener noreferrer"
+         onclick="if(!event.ctrlKey && !event.metaKey && event.button === 0){ focusOpen(); return false; }">
+        <img id="focus-img" src="" alt="" style="display:none">
+      </a>
       <div id="focus-img-placeholder" class="focus-image__placeholder">NO IMAGE</div>
       <div class="focus-image__badges" id="focus-badges"></div>
       <button class="focus-nav focus-nav--next" id="btn-next" onclick="focusNav(1)">&#8594;</button>
@@ -1596,9 +1601,10 @@ let isFocusMode  = false;
 // ══════════════════════════════════════════════════════════════════
 // Boot
 // ══════════════════════════════════════════════════════════════════
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   loadStats();
-  loadListings();
+  await loadListings();   // wait for allListings to be populated
+  handleUrlParams();      // then jump to listing+mode if specified in URL
   checkSession();
   onScoreSlider();   // initialise dual-range fill and label on page load
 
@@ -1609,6 +1615,21 @@ document.addEventListener('DOMContentLoaded', () => {
   setInterval(loadStats, 120_000);
   setInterval(checkSession, 5 * 60_000);  // re-check session every 5 min
 });
+
+// ══════════════════════════════════════════════════════════════════
+// URL parameter handler — used when opening a listing in a new tab
+// e.g. /?listing=<id>&mode=focus
+// ══════════════════════════════════════════════════════════════════
+function handleUrlParams() {
+  const params    = new URLSearchParams(window.location.search);
+  const listingId = params.get('listing');
+  const mode      = params.get('mode');
+  if (listingId && mode === 'focus') {
+    // Remove params from URL bar without reloading (keeps it clean)
+    window.history.replaceState({}, '', '/');
+    openInFocus(listingId);
+  }
+}
 
 // ══════════════════════════════════════════════════════════════════
 // Toast notifications
@@ -1791,7 +1812,9 @@ function buildCard(item, i) {
   const title   = item.title || '(No title)';
 
   el.innerHTML = `
-    <div class="card__image-wrap" onclick="openInFocus('${item.listing_id}')" title="View in focus mode">
+    <a class="card__image-wrap" href="/?listing=${item.listing_id}&mode=focus" target="_blank" rel="noopener noreferrer"
+       title="Middle-click or right-click to open in new tab"
+       onclick="if(!event.ctrlKey && !event.metaKey && event.button===0){ openInFocus('${item.listing_id}'); return false; }">
       ${imgSrc ? `<img src="${imgSrc}" alt="${esc(title)}" loading="lazy">` : `<div class="card__image-placeholder">NO IMAGE</div>`}
       <div class="card__badges">
         ${item.is_nwt     ? `<span class="badge badge--nwt">NWT</span>` : ''}
@@ -1800,7 +1823,7 @@ function buildCard(item, i) {
       </div>
       ${item.score != null ? `<div class="score-badge ${item.score >= 7 ? 'score-badge--high' : 'score-badge--mid'}">${Number(item.score).toFixed(0)}/10</div>` : ''}
       ${item.downvoted ? `<div style="position:absolute;bottom:0.6rem;right:0.6rem;font-family:'DM Mono',monospace;font-size:0.58rem;letter-spacing:0.12em;background:var(--accent);color:#fff;padding:0.18rem 0.45rem;border-radius:1px">✕ DOWN</div>` : ''}
-    </div>
+    </a>
     <div class="card__body">
       <div class="card__title">${esc(title)}</div>
       <div class="card__meta">
@@ -1851,7 +1874,10 @@ function renderFocus() {
 
   // Image
   const imgEl  = document.getElementById('focus-img');
+  const linkEl = document.getElementById('focus-img-link');
   const phEl   = document.getElementById('focus-img-placeholder');
+  // Keep anchor href current so right-click / ctrl+click works
+  linkEl.href = item.post_url || '';
   if (imgSrc) {
     imgEl.src             = imgSrc;
     imgEl.alt             = title;

@@ -180,7 +180,7 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
 
 5. **Filter bar**: The viewer has a comprehensive filter bar (10 controls). The `/api/listings` endpoint builds a SQL WHERE clause from the selected filters. All filters compose with AND logic.
 
-6. **Focus mode**: Displays listing image, description, and recommender score. Auto-marks listing as reviewed when displayed. 
+6. **Focus mode**: Displays listing image, description, and recommender score. Auto-marks listing as reviewed when displayed.
 
    Keyboard shortcuts:
    - `F`: toggle Grid Mode/Focus Mode from UI
@@ -194,6 +194,6 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
 
 7. **Recommender**: `run_recommender()` is the combined pipeline entry point (profile build + scoring). Downvoted listings serve as negative signal in the taste profile. User notes from saved listings are fed into the scoring prompt. The recommender runs in background threads via `viewer.py` with `_recommender_state` progress tracking.
 
-8.  **Backfill cap**: After every scrape, backfill runs with `BACKFILL_LIMIT_PER_RUN = 50` to avoid extending the cycle too long.
+8. **Backfill cap**: After every scrape, backfill runs with `BACKFILL_LIMIT_PER_RUN = 50` to avoid extending the cycle too long.
 
-9.  **Database migration**: The `downvoted` column is added at runtime via `ALTER TABLE` in `viewer.py` if it doesn't exist. The `_ensure_score_columns()` function in `recommender.py` handles score/score_reason columns similarly.
+9. **Database migration**: The `downvoted` column is added at runtime via `ALTER TABLE` in `viewer.py` if it doesn't exist. The `_ensure_score_columns()` function in `recommender.py` handles score/score_reason columns similarly.

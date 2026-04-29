@@ -544,6 +544,7 @@ def api_recommend():
                 force_profile=force_p,
                 limit=limit,
                 progress_cb=_progress,
+                rescore_all=False,
             )
             if result["ok"]:
                 _recommender_state["status"]  = "done"

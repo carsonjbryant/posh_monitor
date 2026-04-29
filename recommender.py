@@ -380,13 +380,21 @@ def _top_notes_for_scoring(limit: int = 25) -> list[tuple[str, str]]:
     return [(dict(r)["title"], dict(r)["notes"]) for r in rows]
 
 
-def _listings_to_score(limit: int | None = None) -> list[dict]:
-    """Fetch listings that have not yet been scored and are not downvoted."""
-    sql = """
+def _listings_to_score(limit: int | None = None, rescore_all: bool = False) -> list[dict]:
+    """Fetch listings to score.
+
+    Args:
+        limit:       Max listings to fetch (None = all)
+        rescore_all: If True, score all non-downvoted listings regardless of
+                     whether they already have a score.
+    """
+    where = "(downvoted IS NULL OR downvoted = 0)"
+    if not rescore_all:
+        where = "score IS NULL AND " + where
+    sql = f"""
         SELECT listing_id, title, price, size, is_nwt, local_image, description
           FROM listings
-         WHERE score IS NULL
-           AND (downvoted IS NULL OR downvoted = 0)
+         WHERE {where}
          ORDER BY scraped_at DESC
     """
     if limit:
@@ -400,14 +408,17 @@ def score_listings(
     profile: dict,
     limit: int | None = None,
     progress_cb=None,
+    rescore_all: bool = False,
 ) -> tuple[int, int]:
     """
-    Score all unscored listings against the given taste profile.
+    Score listings against the given taste profile.
 
     Args:
         profile:     Taste profile dict from build_taste_profile()
         limit:       Max listings to score in this run (None = all)
         progress_cb: Optional callable(current, total) for progress reporting
+        rescore_all: If True, rescore all non-downvoted listings regardless
+                     of whether they already have a score
 
     Returns:
         (scored_count, skipped_count)
@@ -416,7 +427,7 @@ def score_listings(
         log.warning("Empty taste profile — skipping scoring")
         return 0, 0
 
-    listings = _listings_to_score(limit)
+    listings = _listings_to_score(limit, rescore_all=rescore_all)
     if not listings:
         log.info("No unscored listings found")
         return 0, 0
@@ -520,10 +531,19 @@ def run_recommender(
     force_profile: bool = False,
     limit: int | None = None,
     progress_cb=None,
+    rescore_all: bool = False,
 ) -> dict:
     """
     Full recommender pipeline: build profile → score listings.
-    Returns a summary dict suitable for returning as a JSON API response.
+
+    Args:
+        force_profile: Force rebuild the taste profile
+        limit:         Max listings to score (None = all)
+        progress_cb:   Optional callable(current, total)
+        rescore_all:   Rescore all non-downvoted listings, not just unscored
+
+    Returns:
+        Summary dict suitable for returning as a JSON API response.
     """
     _ensure_score_columns()
 
@@ -545,7 +565,9 @@ def run_recommender(
             "error": error_msg,
         }
 
-    scored, skipped = score_listings(profile, limit=limit, progress_cb=progress_cb)
+    scored, skipped = score_listings(
+        profile, limit=limit, progress_cb=progress_cb, rescore_all=rescore_all,
+    )
 
     try:
         return {
@@ -583,10 +605,15 @@ if __name__ == "__main__":
         help="Force rebuild the taste profile even if it is current",
     )
     parser.add_argument(
+        "--rescore-all",
+        action="store_true",
+        help="Rescore all non-downvoted listings (not just unscored ones)",
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         default=None,
-        help="Max number of listings to score (default: all unscored)",
+        help="Max number of listings to score (default: all unscored, or all if --rescore-all)",
     )
     args = parser.parse_args()
 
@@ -603,6 +630,7 @@ if __name__ == "__main__":
         result = run_recommender(
             force_profile=args.force_profile,
             limit=args.limit,
+            rescore_all=args.rescore_all,
         )
         if result["ok"]:
             print(f"\n✓ Scored {result['scored']} listings "

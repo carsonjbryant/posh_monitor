@@ -200,7 +200,97 @@ def api_stats():
     })
 
 
-@app.route("/api/review/<listing_id>", methods=["POST"])
+@app.route("/api/analytics")
+def api_analytics():
+    with _connect() as conn:
+
+        # ── Score histogram (buckets 0-10) ─────────────────────────────────
+        score_rows = conn.execute("""
+            SELECT CAST(ROUND(score) AS INTEGER) AS bucket, COUNT(*) AS cnt
+              FROM listings
+             WHERE score IS NOT NULL
+             GROUP BY bucket
+             ORDER BY bucket
+        """).fetchall()
+        score_hist = {str(r["bucket"]): r["cnt"] for r in score_rows}
+
+        # ── Price histogram (variable-width buckets) ────────────────────────
+        price_rows = conn.execute("""
+            SELECT price FROM listings
+             WHERE price IS NOT NULL AND price > 0
+             ORDER BY price
+        """).fetchall()
+        prices = [r["price"] for r in price_rows]
+
+        # Build $10-wide buckets up to $250, then one overflow bucket
+        BUCKET_CEILING = 250
+        price_buckets_by_key = {}
+        overflow_count = 0
+        for p in prices:
+            if p >= BUCKET_CEILING:
+                overflow_count += 1
+            else:
+                lo = int(p // 10) * 10
+                key = f"${lo}–${lo+10}"
+                mid = lo + 5
+                if key not in price_buckets_by_key:
+                    price_buckets_by_key[key] = {"mid": mid, "label": key, "count": 0}
+                price_buckets_by_key[key]["count"] += 1
+        price_buckets = sorted(price_buckets_by_key.values(), key=lambda x: x["mid"])
+
+        # ── Cumulative listings over time (by day) ──────────────────────────
+        daily_rows = conn.execute("""
+            SELECT DATE(first_seen_at) AS day, COUNT(*) AS cnt
+              FROM listings
+             GROUP BY day
+             ORDER BY day
+        """).fetchall()
+        cumulative = []
+        running = 0
+        for r in daily_rows:
+            running += r["cnt"]
+            cumulative.append({"day": r["day"], "total": running, "new": r["cnt"]})
+
+        # ── Scrape run history (last 60 runs) ───────────────────────────────
+        run_rows = conn.execute("""
+            SELECT id, started_at, finished_at, new_listings,
+                   total_scraped, status
+              FROM scrape_runs
+             WHERE status != 'running'
+             ORDER BY id DESC
+             LIMIT 60
+        """).fetchall()
+        runs = [dict(r) for r in reversed(run_rows)]  # chronological order
+
+        # ── Summary breakdown ───────────────────────────────────────────────
+        breakdown = conn.execute("""
+            SELECT
+                COUNT(*)                                    AS total,
+                SUM(CASE WHEN is_nwt=1 THEN 1 ELSE 0 END) AS nwt,
+                SUM(CASE WHEN interested=1 THEN 1 ELSE 0 END) AS saved,
+                SUM(CASE WHEN reviewed=1 THEN 1 ELSE 0 END)   AS reviewed,
+                SUM(CASE WHEN downvoted=1 THEN 1 ELSE 0 END)  AS downvoted,
+                SUM(CASE WHEN score IS NOT NULL THEN 1 ELSE 0 END) AS scored,
+                SUM(CASE WHEN score >= 7 THEN 1 ELSE 0 END)   AS recommended,
+                ROUND(AVG(price), 2)                        AS avg_price,
+                MIN(price)                                  AS min_price,
+                MAX(price)                                  AS max_price,
+                ROUND(AVG(score), 2)                        AS avg_score
+              FROM listings
+        """).fetchone()
+
+    return jsonify({
+        "score_hist":   score_hist,
+        "price_buckets": price_buckets,
+        "price_values":  prices,
+        "overflow_count": overflow_count,
+        "cumulative":   cumulative,
+        "runs":         runs,
+        "breakdown":    dict(breakdown),
+    })
+
+
+
 def api_review(listing_id):
     data = request.get_json()
     fields = {}
@@ -1281,7 +1371,136 @@ HTML_TEMPLATE = r"""
     word-break: break-word;
   }
 
-  /* ── Recommend button + progress ── */
+  /* ── Analytics button ── */
+  .btn-analytics {
+    background: transparent;
+    color: var(--ghost);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.9rem;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s;
+    align-self: center;
+  }
+  .btn-analytics:hover      { border-color: var(--ink); color: var(--ink); }
+  .btn-analytics.is-active  { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+
+  /* ── Analytics panel ── */
+  #analytics-view {
+    display: none;
+    overflow-y: auto;
+    height: calc(100vh - var(--header-h, 160px));
+    padding: 1.8rem 2.5rem 3rem;
+    background: var(--paper);
+  }
+  body.analytics-mode #analytics-view { display: block; }
+  body.analytics-mode #grid-view      { display: none; }
+  body.analytics-mode #focus-view     { display: none; }
+
+  .analytics-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    border-bottom: 3px double var(--ink);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1.5rem;
+  }
+  .analytics-title {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.6rem;
+    font-weight: 900;
+    font-style: italic;
+    letter-spacing: -0.02em;
+  }
+  .analytics-close {
+    font-family: 'DM Mono', monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    background: transparent;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.3rem 0.8rem;
+    cursor: pointer;
+    color: var(--ghost);
+    transition: all 0.15s;
+  }
+  .analytics-close:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* Summary stat cards */
+  .an-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1.5rem;
+  }
+  .an-stat {
+    background: var(--card-bg);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 0.8rem 1.2rem;
+    min-width: 110px;
+    box-shadow: var(--shadow);
+  }
+  .an-stat__num {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.6rem;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .an-stat__label {
+    font-family: 'DM Mono', monospace;
+    font-size: 0.58rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ghost);
+    margin-top: 3px;
+  }
+  .an-stat--accent .an-stat__num { color: var(--accent); }
+  .an-stat--gold   .an-stat__num { color: var(--gold); }
+  .an-stat--sage   .an-stat__num { color: var(--sage); }
+
+  /* Chart layout */
+  .an-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1.2rem;
+    margin-bottom: 1.2rem;
+  }
+  .an-card {
+    background: var(--card-bg);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 1.1rem 1.3rem 1rem;
+    box-shadow: var(--shadow);
+  }
+  .an-card__label {
+    font-family: 'Playfair Display', serif;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 0.15rem;
+  }
+  .an-card__sub {
+    font-family: 'DM Mono', monospace;
+    font-size: 0.6rem;
+    letter-spacing: 0.08em;
+    color: var(--ghost);
+    margin-bottom: 0.8rem;
+  }
+  .an-chart-wrap {
+    position: relative;
+    height: 220px;
+  }
+  .an-chart-wrap canvas {
+    width: 100% !important;
+    height: 100% !important;
+  }
   .btn-recommend {
     background: transparent;
     color: var(--ghost);
@@ -1421,6 +1640,7 @@ HTML_TEMPLATE = r"""
         </div>
       </div>
       <button class="btn-recommend" id="btn-recommend" onclick="startRecommender()">✦ Recommend</button>
+      <button class="btn-analytics" id="btn-analytics" onclick="toggleAnalytics()">↗ Analytics</button>
       <button class="btn-mode" id="btn-mode" onclick="toggleMode()">⊞ Focus Mode</button>
     </div>
   </div>
@@ -2289,7 +2509,411 @@ function _resetRecommendBtn() {
 }
 
 // ══════════════════════════════════════════════════════════════════
-// Filters
+// Analytics
+// ══════════════════════════════════════════════════════════════════
+let _analyticsOpen   = false;
+let _chartInstances  = {};   // keyed by canvas id — destroyed on reload
+
+function toggleAnalytics() {
+  _analyticsOpen = !_analyticsOpen;
+  document.body.classList.toggle('analytics-mode', _analyticsOpen);
+  document.getElementById('btn-analytics').classList.toggle('is-active', _analyticsOpen);
+
+  // Exit other modes if open
+  if (_analyticsOpen) {
+    if (isFocusMode) toggleMode();   // return to grid first
+    loadAnalytics();
+  }
+}
+
+async function loadAnalytics() {
+  const r    = await fetch('/api/analytics');
+  const data = await r.json();
+  renderSummary(data.breakdown);
+  renderScoreHist(data.score_hist, data.breakdown);
+  renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown);
+  renderGrowth(data.cumulative);
+  renderRuns(data.runs);
+}
+
+// ── Chart.js shared defaults ───────────────────────────────────────
+function _chartDefaults() {
+  const style = getComputedStyle(document.documentElement);
+  return {
+    ink:    style.getPropertyValue('--ink').trim()    || '#1a1008',
+    ghost:  style.getPropertyValue('--ghost').trim()  || '#8a7a68',
+    rule:   style.getPropertyValue('--rule').trim()   || '#c8b89a',
+    gold:   style.getPropertyValue('--gold').trim()   || '#c9962a',
+    accent: style.getPropertyValue('--accent').trim() || '#b5341a',
+    sage:   style.getPropertyValue('--sage').trim()   || '#4a6741',
+    cream:  style.getPropertyValue('--cream').trim()  || '#ede7d8',
+  };
+}
+
+function _destroyChart(id) {
+  if (_chartInstances[id]) {
+    _chartInstances[id].destroy();
+    delete _chartInstances[id];
+  }
+}
+
+function _baseOpts(c) {
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: c.ink,
+        titleFont: { family: "'DM Mono', monospace", size: 11 },
+        bodyFont:  { family: "'DM Mono', monospace", size: 11 },
+        padding: 8,
+      },
+    },
+    scales: {
+      x: {
+        ticks: { color: c.ghost, font: { family: "'DM Mono', monospace", size: 10 } },
+        grid:  { color: c.rule + '44' },
+      },
+      y: {
+        ticks: { color: c.ghost, font: { family: "'DM Mono', monospace", size: 10 } },
+        grid:  { color: c.rule + '44' },
+        beginAtZero: true,
+      },
+    },
+  };
+}
+
+// ── Summary stat row ──────────────────────────────────────────────
+function renderSummary(b) {
+  const fmt  = (v) => v == null ? '—' : v;
+  const fmtP = (v) => v == null ? '—' : `$${Number(v).toFixed(0)}`;
+  const items = [
+    { num: fmt(b.total),       label: 'Total',       cls: '' },
+    { num: fmt(b.saved),       label: 'Saved',       cls: 'an-stat--gold' },
+    { num: fmt(b.recommended), label: 'Rec. (7+)',   cls: 'an-stat--gold' },
+    { num: fmt(b.nwt),         label: 'NWT',         cls: 'an-stat--accent' },
+    { num: fmt(b.reviewed),    label: 'Reviewed',    cls: '' },
+    { num: fmt(b.downvoted),   label: 'Downvoted',   cls: 'an-stat--accent' },
+    { num: fmt(b.scored),      label: 'Scored',      cls: '' },
+    { num: fmt(b.avg_score),   label: 'Avg Score',   cls: 'an-stat--sage' },
+    { num: fmtP(b.avg_price),  label: 'Avg Price',   cls: '' },
+    { num: fmtP(b.min_price),  label: 'Min Price',   cls: '' },
+    { num: fmtP(b.max_price),  label: 'Max Price',   cls: '' },
+  ];
+  document.getElementById('an-summary').innerHTML = items.map(i => `
+    <div class="an-stat ${i.cls}">
+      <div class="an-stat__num">${i.num}</div>
+      <div class="an-stat__label">${i.label}</div>
+    </div>`).join('');
+}
+
+// ── Score histogram ───────────────────────────────────────────────
+function renderScoreHist(hist, b) {
+  _destroyChart('chart-score');
+  const c      = _chartDefaults();
+  const labels = ['0','1','2','3','4','5','6','7','8','9','10'];
+  const data   = labels.map(l => hist[l] || 0);
+  const colors = labels.map(l => parseInt(l) >= 7 ? c.gold : c.rule);
+
+  document.getElementById('an-score-sub').textContent =
+    `${b.scored} scored listings · avg ${b.avg_score ?? '—'}/10`;
+
+  _chartInstances['chart-score'] = new Chart(
+    document.getElementById('chart-score'),
+    {
+      type: 'bar',
+      data: { labels, datasets: [{ data, backgroundColor: colors, borderWidth: 0 }] },
+      options: {
+        ..._baseOpts(c),
+        barPercentage: 1.0,
+        categoryPercentage: 1.0,
+        plugins: { ..._baseOpts(c).plugins,
+          tooltip: { ..._baseOpts(c).plugins.tooltip,
+            callbacks: { label: ctx => ` ${ctx.raw} listing${ctx.raw !== 1 ? 's' : ''}` }
+          }
+        },
+      },
+    }
+  );
+}
+
+// ── Price KDE (kernel density estimate) with boundary reflection ──
+function gaussianKde(values, ceiling, bandwidth, nPoints = 200) {
+  const n = values.length;
+  if (n === 0) return null;
+  // Reflect overflow values at the ceiling to reduce boundary bias
+  const reflected = values.flatMap(v => {
+    const out = [v];
+    if (v >= ceiling) {
+      const mirror = 2 * ceiling - v;
+      out.push(Math.max(0, mirror));
+    }
+    return out;
+  });
+  const m = reflected.length;
+  const mean = reflected.reduce((s, v) => s + v, 0) / m;
+  const std = Math.sqrt(reflected.reduce((s, v) => s + (v - mean) ** 2, 0) / (m - 1)) || 1;
+  const h = bandwidth || 1.06 * std * Math.pow(n, -0.2);
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  const pad = (hi - lo) * 0.15 || 15;
+  const xMin = Math.max(0, lo - pad);
+  const xMax = hi + pad;
+  const step = (xMax - xMin) / (nPoints - 1);
+  const points = [];
+  for (let i = 0; i < nPoints; i++) {
+    const x = xMin + i * step;
+    let density = 0;
+    for (let j = 0; j < m; j++) {
+      const u = (x - reflected[j]) / h;
+      density += Math.exp(-0.5 * u * u);
+    }
+    density /= m * h * Math.sqrt(2 * Math.PI);
+    points.push({ x, y: density });
+  }
+  return { points, xMin, xMax };
+}
+
+// ── Native Chart.js plugin: vertical marker line ───────────────────
+function _markerPlugin(ceiling, color, overflowCount) {
+  return {
+    id: 'priceMarker',
+    afterDraw(chart) {
+      const { ctx, scales, chartArea } = chart;
+      const xScale = scales.x;
+      if (!xScale || !chartArea) return;
+      const x = xScale.getPixelForValue(ceiling);
+      if (x < chartArea.left || x > chartArea.right) return;
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, chartArea.top);
+      ctx.lineTo(x, chartArea.bottom);
+      ctx.stroke();
+      // Label
+      if (overflowCount > 0) {
+        ctx.setLineDash([]);
+        ctx.fillStyle = color;
+        ctx.font = "9px 'DM Mono', monospace";
+        const text = `n=${overflowCount} above $${ceiling}`;
+        const tw = ctx.measureText(text).width;
+        const lx = Math.min(x + 6, chartArea.right - tw - 4);
+        const ly = chartArea.top + 14;
+        ctx.fillRect(lx - 3, ly - 9, tw + 6, 14);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(text, lx, ly);
+      }
+      ctx.restore();
+    },
+  };
+}
+
+function renderPriceHist(buckets, values, overflowCount, b) {
+  _destroyChart('chart-price');
+  const c = _chartDefaults();
+
+  document.getElementById('an-price-sub').textContent =
+    `$${b.min_price ?? '—'} – $${b.max_price ?? '—'} · avg $${b.avg_price ?? '—'}`;
+
+  // ── Floating bars: [lo, hi] range → count ────────────────────────
+  const OVERFLOW_CEILING = 250;
+  const histData = buckets.map(bkt => {
+    const m = bkt.label.match(/\$(\d+)[^\d]+\$?(\d+)/);
+    const lo = m ? parseInt(m[1]) : bkt.mid - 5;
+    const hi = m ? parseInt(m[2]) : bkt.mid + 5;
+    return { x: [lo, hi], y: bkt.count };
+  });
+
+  // ── KDE smooth line with boundary reflection ─────────────────────
+  const kdeResult = gaussianKde(values, OVERFLOW_CEILING);
+  if (!kdeResult) return;
+  const { points: kdePoints, xMin, xMax } = kdeResult;
+  const kdeMax = Math.max(...kdePoints.map(p => p.y));
+  const histMax = Math.max(...buckets.map(b => b.count), 1);
+  const scale = histMax / (kdeMax || 1);
+  const kdeDataset = kdePoints.map(p => ({ x: p.x, y: p.y * scale }));
+
+  _chartInstances['chart-price'] = new Chart(
+    document.getElementById('chart-price'),
+    {
+      type: 'bar',
+      data: {
+        datasets: [
+          {
+            label: 'Histogram',
+            data: histData,
+            backgroundColor: c.sage + '33',
+            borderWidth: 0,
+            barPercentage: 1.0,
+            categoryPercentage: 1.0,
+            xAxisID: 'x',
+            yAxisID: 'y',
+          },
+          {
+            label: 'Density',
+            type: 'line',
+            data: kdeDataset,
+            borderColor: c.gold,
+            backgroundColor: c.gold + '18',
+            borderWidth: 2,
+            pointRadius: 0,
+            fill: true,
+            tension: 0.4,
+            xAxisID: 'x',
+            yAxisID: 'y',
+          },
+        ],
+      },
+      options: {
+        ..._baseOpts(c),
+        plugins: { ..._baseOpts(c).plugins,
+          tooltip: {
+            ..._baseOpts(c).plugins.tooltip,
+            mode: 'index',
+            callbacks: {
+              title: () => '',
+              label: ctx => {
+                if (ctx.dataset.label === 'Density')
+                  return ` KDE: $${ctx.raw.x.toFixed(0)}`;
+                const bkt = buckets[ctx.dataIndex];
+                return ` ${ctx.raw.y} listings  (${bkt?.label ?? ''})`;
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            type: 'linear',
+            min: xMin,
+            max: Math.min(xMax, OVERFLOW_CEILING),
+            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: 20, callback: v => '$' + v },
+            title: { display: true, text: 'Price ($)', color: c.ghost, font: { size: 10 } },
+          },
+          y: { ..._baseOpts(c).scales.y, title: { display: true, text: 'Count', color: c.ghost, font: { size: 10 } } },
+        },
+      },
+      plugins: [_markerPlugin(OVERFLOW_CEILING, c.accent + '88', overflowCount)],
+    }
+  );
+}
+
+// ── Cumulative growth ─────────────────────────────────────────────
+function renderGrowth(cumulative) {
+  _destroyChart('chart-growth');
+  const c      = _chartDefaults();
+  // Show at most last 90 data points to keep chart readable
+  const slice  = cumulative.slice(-90);
+  const labels = slice.map(r => r.day);
+  const totals = slice.map(r => r.total);
+  const news   = slice.map(r => r.new);
+
+  _chartInstances['chart-growth'] = new Chart(
+    document.getElementById('chart-growth'),
+    {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: 'Total',
+            data: totals,
+            borderColor: c.ink,
+            backgroundColor: c.ink + '18',
+            borderWidth: 2,
+            pointRadius: 0,
+            fill: true,
+            tension: 0.3,
+            yAxisID: 'yTotal',
+          },
+          {
+            label: 'New',
+            data: news,
+            borderColor: c.gold,
+            backgroundColor: 'transparent',
+            borderWidth: 1.5,
+            pointRadius: 0,
+            borderDash: [4, 3],
+            tension: 0.3,
+            yAxisID: 'yNew',
+          },
+        ],
+      },
+      options: {
+        ..._baseOpts(c),
+        plugins: {
+          ..._baseOpts(c).plugins,
+          legend: { display: true,
+            labels: { color: c.ghost, font: { family: "'DM Mono', monospace", size: 10 }, boxWidth: 20 }
+          },
+        },
+        scales: {
+          x:      { ..._baseOpts(c).scales.x,
+            ticks: { ..._baseOpts(c).scales.x.ticks, maxTicksLimit: 8 }
+          },
+          yTotal: { ..._baseOpts(c).scales.y, position: 'left' },
+          yNew:   { ..._baseOpts(c).scales.y, position: 'right',
+            grid: { drawOnChartArea: false } },
+        },
+      },
+    }
+  );
+}
+
+// ── Scrape run history ────────────────────────────────────────────
+function renderRuns(runs) {
+  _destroyChart('chart-runs');
+  const c      = _chartDefaults();
+  const labels = runs.map((r, i) => {
+    const d = r.started_at ? new Date(r.started_at) : null;
+    return d ? `${d.getMonth()+1}/${d.getDate()}` : `#${r.id}`;
+  });
+  const newData  = runs.map(r => r.new_listings  || 0);
+  const totData  = runs.map(r => r.total_scraped || 0);
+  const colors   = runs.map(r => r.status === 'error' ? c.accent + 'cc' : c.sage + 'cc');
+
+  _chartInstances['chart-runs'] = new Chart(
+    document.getElementById('chart-runs'),
+    {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [
+          { label: 'New', data: newData, backgroundColor: colors, borderRadius: 2 },
+          { label: 'Total scraped', data: totData,
+            backgroundColor: c.rule + '55', borderRadius: 2 },
+        ],
+      },
+      options: {
+        ..._baseOpts(c),
+        plugins: {
+          ..._baseOpts(c).plugins,
+          legend: { display: true,
+            labels: { color: c.ghost, font: { family: "'DM Mono', monospace", size: 10 }, boxWidth: 16 }
+          },
+          tooltip: { ..._baseOpts(c).plugins.tooltip,
+            callbacks: {
+              afterBody: (items) => {
+                const run = runs[items[0].dataIndex];
+                return run.status === 'error' ? ['Status: error'] : [];
+              }
+            }
+          },
+        },
+        scales: { ..._baseOpts(c).scales,
+          x: { ..._baseOpts(c).scales.x,
+            ticks: { ..._baseOpts(c).scales.x.ticks, maxTicksLimit: 12 }
+          }
+        },
+      },
+    }
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════
+// Filters (reset)
 // ══════════════════════════════════════════════════════════════════
 function resetFilters() {
   ['f-keyword','f-min','f-max'].forEach(id => document.getElementById(id).value = '');
@@ -2315,6 +2939,49 @@ function esc(str) {
 }
 </script>
 <div id="toast-container"></div>
+
+<!-- ═══════════════════════════════════════════
+     ANALYTICS PANEL
+═══════════════════════════════════════════ -->
+<div id="analytics-view">
+  <div class="analytics-header">
+    <span class="analytics-title">Analytics</span>
+    <button class="analytics-close" onclick="toggleAnalytics()">✕ Close</button>
+  </div>
+
+  <!-- Summary cards -->
+  <div class="an-summary" id="an-summary"></div>
+
+  <!-- Charts row 1: score hist + price hist -->
+  <div class="an-row">
+    <div class="an-card an-card--half">
+      <div class="an-card__label">Score Distribution</div>
+      <div class="an-card__sub" id="an-score-sub"></div>
+      <div class="an-chart-wrap"><canvas id="chart-score"></canvas></div>
+    </div>
+    <div class="an-card an-card--half">
+      <div class="an-card__label">Price Distribution</div>
+      <div class="an-card__sub" id="an-price-sub"></div>
+      <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>
+    </div>
+  </div>
+
+  <!-- Charts row 2: cumulative listings + scrape run history -->
+  <div class="an-row">
+    <div class="an-card an-card--half">
+      <div class="an-card__label">Listings Over Time</div>
+      <div class="an-card__sub">Cumulative total &amp; daily new</div>
+      <div class="an-chart-wrap"><canvas id="chart-growth"></canvas></div>
+    </div>
+    <div class="an-card an-card--half">
+      <div class="an-card__label">Scrape Run History</div>
+      <div class="an-card__sub">New listings per run (last 60)</div>
+      <div class="an-chart-wrap"><canvas id="chart-runs"></canvas></div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </body>
 </html>
 """

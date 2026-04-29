@@ -291,6 +291,7 @@ def api_analytics():
 
 
 
+@app.route("/api/review/<listing_id>", methods=["POST"])
 def api_review(listing_id):
     data = request.get_json()
     fields = {}
@@ -2164,15 +2165,6 @@ function renderFocus() {
   // Prev / next arrows
   document.getElementById('btn-prev').disabled = focusIndex === 0;
   document.getElementById('btn-next').disabled = focusIndex === allListings.length - 1;
-
-  // Auto-mark as reviewed when displayed in focus mode
-  if (!item.reviewed) {
-    item.reviewed = 1;
-    patch(item.listing_id, { reviewed: true });
-    btnR.textContent = '✓ Seen';
-    btnR.classList.add('is-active-sage');
-    loadStats();
-  }
 }
 
 // Navigate focus mode
@@ -2180,6 +2172,11 @@ function focusNav(dir) {
   const next = focusIndex + dir;
   if (next < 0 || next >= allListings.length) return;
   focusIndex = next;
+  const item = allListings[focusIndex];
+  if (item && !item.reviewed) {
+    item.reviewed = 1;
+    patch(item.listing_id, { reviewed: true });
+  }
   renderFocus();
 }
 
@@ -2244,6 +2241,11 @@ function toggleMode(startIndex = 0) {
 
   if (isFocusMode) {
     focusIndex = startIndex;
+    const item = allListings[focusIndex];
+    if (item && !item.reviewed) {
+      item.reviewed = 1;
+      patch(item.listing_id, { reviewed: true });
+    }
     renderFocus();
   } else {
     renderGrid();
@@ -2257,6 +2259,11 @@ function openInFocus(id) {
   // If already in focus mode just jump to it, otherwise switch modes
   if (isFocusMode) {
     focusIndex = idx;
+    const item = allListings[focusIndex];
+    if (item && !item.reviewed) {
+      item.reviewed = 1;
+      patch(item.listing_id, { reviewed: true });
+    }
     renderFocus();
   } else {
     toggleMode(idx);

@@ -10,7 +10,10 @@ Workflow:
 
 Both steps can be triggered:
   - From viewer.py via the /api/recommend route (button in UI)
-  - From the CLI: python recommender.py [--profile-only] [--limit N]
+  - From the CLI:
+      python recommender.py [--profile-only] [--limit N]
+      python recommender.py --rescore-all           # rescore every listing
+      python recommender.py --rescore-downvoted     # dev: rescore downvoted only
 
 Requirements:
   - Ollama running:  ollama serve
@@ -380,17 +383,24 @@ def _top_notes_for_scoring(limit: int = 25) -> list[tuple[str, str]]:
     return [(dict(r)["title"], dict(r)["notes"]) for r in rows]
 
 
-def _listings_to_score(limit: int | None = None, rescore_all: bool = False) -> list[dict]:
+def _listings_to_score(
+    limit: int | None = None,
+    rescore_all: bool = False,
+    rescore_downvoted: bool = False,
+) -> list[dict]:
     """Fetch listings to score.
 
     Args:
-        limit:       Max listings to fetch (None = all)
-        rescore_all: If True, score all non-downvoted listings regardless of
-                     whether they already have a score.
+        rescore_all:        If True, score all listings regardless of
+                            whether they already have a score.
+        rescore_downvoted:  If True, score only downvoted listings.
     """
-    where = "(downvoted IS NULL OR downvoted = 0)"
-    if not rescore_all:
-        where = "score IS NULL AND " + where
+    if rescore_downvoted:
+        where = "downvoted = 1"
+    elif rescore_all:
+        where = "1=1"
+    else:
+        where = "score IS NULL AND (downvoted IS NULL OR downvoted = 0)"
     sql = f"""
         SELECT listing_id, title, price, size, is_nwt, local_image, description
           FROM listings
@@ -409,16 +419,17 @@ def score_listings(
     limit: int | None = None,
     progress_cb=None,
     rescore_all: bool = False,
+    rescore_downvoted: bool = False,
 ) -> tuple[int, int]:
     """
     Score listings against the given taste profile.
 
     Args:
-        profile:     Taste profile dict from build_taste_profile()
-        limit:       Max listings to score in this run (None = all)
-        progress_cb: Optional callable(current, total) for progress reporting
-        rescore_all: If True, rescore all non-downvoted listings regardless
-                     of whether they already have a score
+        profile:           Taste profile dict from build_taste_profile()
+        limit:             Max listings to score in this run (None = all)
+        progress_cb:       Optional callable(current, total) for progress reporting
+        rescore_all:       If True, rescore all listings regardless of score status
+        rescore_downvoted: If True, rescore only downvoted listings
 
     Returns:
         (scored_count, skipped_count)
@@ -427,7 +438,9 @@ def score_listings(
         log.warning("Empty taste profile — skipping scoring")
         return 0, 0
 
-    listings = _listings_to_score(limit, rescore_all=rescore_all)
+    listings = _listings_to_score(
+        limit, rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
+    )
     if not listings:
         log.info("No unscored listings found")
         return 0, 0
@@ -532,15 +545,17 @@ def run_recommender(
     limit: int | None = None,
     progress_cb=None,
     rescore_all: bool = False,
+    rescore_downvoted: bool = False,
 ) -> dict:
     """
     Full recommender pipeline: build profile → score listings.
 
     Args:
-        force_profile: Force rebuild the taste profile
-        limit:         Max listings to score (None = all)
-        progress_cb:   Optional callable(current, total)
-        rescore_all:   Rescore all non-downvoted listings, not just unscored
+        force_profile:     Force rebuild the taste profile
+        limit:             Max listings to score (None = all)
+        progress_cb:       Optional callable(current, total)
+        rescore_all:       Rescore all listings, not just unscored
+        rescore_downvoted: Rescore only downvoted listings (dev option)
 
     Returns:
         Summary dict suitable for returning as a JSON API response.
@@ -566,7 +581,8 @@ def run_recommender(
         }
 
     scored, skipped = score_listings(
-        profile, limit=limit, progress_cb=progress_cb, rescore_all=rescore_all,
+        profile, limit=limit, progress_cb=progress_cb,
+        rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
     )
 
     try:
@@ -607,13 +623,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--rescore-all",
         action="store_true",
-        help="Rescore all non-downvoted listings (not just unscored ones)",
+        help="Rescore all listings (not just unscored ones, including downvoted)",
+    )
+    parser.add_argument(
+        "--rescore-downvoted",
+        action="store_true",
+        help="Dev: rescore only downvoted listings",
     )
     parser.add_argument(
         "--limit",
         type=int,
         default=None,
-        help="Max number of listings to score (default: all unscored, or all if --rescore-all)",
+        help="Max number of listings to score (default: all)",
     )
     args = parser.parse_args()
 
@@ -631,6 +652,7 @@ if __name__ == "__main__":
             force_profile=args.force_profile,
             limit=args.limit,
             rescore_all=args.rescore_all,
+            rescore_downvoted=args.rescore_downvoted,
         )
         if result["ok"]:
             print(f"\n✓ Scored {result['scored']} listings "

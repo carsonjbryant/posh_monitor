@@ -34,7 +34,7 @@ import ollama
 
 from config import (
     DB_PATH, DATA_DIR, IMAGE_DIR, OLLAMA_MODEL,
-    MAX_PROFILE_IMAGES, RECOMMEND_THRESHOLD,
+    MAX_PROFILE_IMAGES,
     TASTE_PROFILE_TIMEOUT_S, SCORING_TIMEOUT_S,
 )
 
@@ -61,16 +61,39 @@ def _unload_model() -> None:
         log.debug("Model unload skipped: %s", exc)
 
 
-# ── Image helpers ──────────────────────────────────────────────────────────────
-
 PROFILE_FILE = DATA_DIR / "taste_profile.json"
 _last_build_error: str | None = None
 
 # ── DB helpers ─────────────────────────────────────────────────────────────────
 
+def _strip_json_fences(raw: str) -> str:
+    """Strip markdown code fences from LLM JSON output."""
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("```")[1]
+        if raw.startswith("json"):
+            raw = raw[4:]
+    return raw.strip()
+
+
+def _truncate_desc(desc: str | None, max_len: int = 200) -> str:
+    """Truncate a description to max_len characters, appending '...' if truncated."""
+    if not desc:
+        return ""
+    if len(desc) > max_len:
+        return desc[:max_len] + "..."
+    return desc
+
+
+def _fmt_price(price) -> str:
+    """Format a price for display, or return a fallback string."""
+    return f"${price:.0f}" if price else "no price"
+
+
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
 
@@ -85,8 +108,6 @@ def _ensure_score_columns() -> None:
             conn.execute("ALTER TABLE listings ADD COLUMN score REAL DEFAULT NULL")
         if "score_reason" not in existing:
             conn.execute("ALTER TABLE listings ADD COLUMN score_reason TEXT DEFAULT NULL")
-        if "description" not in existing:
-            conn.execute("ALTER TABLE listings ADD COLUMN description TEXT DEFAULT NULL")
 
 
 # ── Image helpers ──────────────────────────────────────────────────────────────
@@ -190,7 +211,7 @@ def _profile_is_stale() -> bool:
             cur_dn = conn.execute(
                 "SELECT COUNT(*) FROM listings WHERE downvoted = 1 AND notes != ''"
             ).fetchone()[0]
-        return (current_saved > cached_saved) or (current_downvoted > cached_downvoted) \
+        return (current_saved != cached_saved) or (current_downvoted != cached_downvoted) \
             or (cur_sn != cached_sn) or (cur_dn != cached_dn)
     except Exception:
         return True
@@ -237,14 +258,9 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
     lines.append("=== LIKED (saved) ===")
     for i, item in enumerate(saved, 1):
         nwt_tag = " [NWT]" if item["is_nwt"] else ""
-        price   = f"${item['price']:.0f}" if item["price"] else "no price"
+        price = _fmt_price(item["price"])
         note_text = f" | Note: {item['notes']}" if item.get("notes") else ""
-        desc_text = ""
-        if item.get("description"):
-            desc = item["description"][:200]
-            if len(item["description"]) > 200:
-                desc += "..."
-            desc_text = f" | Desc: {desc}"
+        desc_text = f" | Desc: {_truncate_desc(item.get('description'))}"
         lines.append(
             f"{i}. {item['title'] or '(no title)'} — {price} — "
             f"Size {item['size'] or '?'}{nwt_tag}{note_text}{desc_text}"
@@ -262,14 +278,9 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         lines.append("\n=== DOWNVOTED (disliked) ===")
         for i, item in enumerate(downvoted, 1):
             nwt_tag = " [NWT]" if item["is_nwt"] else ""
-            price   = f"${item['price']:.0f}" if item["price"] else "no price"
+            price = _fmt_price(item["price"])
             note_text = f" | Note: {item['notes']}" if item.get("notes") else ""
-            desc_text = ""
-            if item.get("description"):
-                desc = item["description"][:200]
-                if len(item["description"]) > 200:
-                    desc += "..."
-                desc_text = f" | Desc: {desc}"
+            desc_text = f" | Desc: {_truncate_desc(item.get('description'))}"
             lines.append(
                 f"{i}. {item['title'] or '(no title)'} — {price} — "
                 f"Size {item['size'] or '?'}{nwt_tag}{note_text}{desc_text}"
@@ -300,14 +311,7 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
             options={"temperature": 0.1},
             think=False,
         )
-        raw = response["message"]["content"].strip()
-
-        # Strip markdown code fences if model wraps output anyway
-        if raw.startswith("```"):
-            raw = raw.split("```")[1]
-            if raw.startswith("json"):
-                raw = raw[4:]
-        raw = raw.strip()
+        raw = _strip_json_fences(response["message"]["content"])
 
         profile = json.loads(raw)
 
@@ -408,9 +412,9 @@ def _listings_to_score(
          ORDER BY scraped_at DESC
     """
     if limit:
-        sql += f" LIMIT {limit}"
+        sql += " LIMIT ?"
     with _connect() as conn:
-        rows = conn.execute(sql).fetchall()
+        rows = conn.execute(sql, (limit,) if limit else ()).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -464,10 +468,8 @@ def score_listings(
         if progress_cb:
             progress_cb(i, len(listings))
 
-        price_str = f"${item['price']:.0f}" if item["price"] else "unknown"
-        desc = item.get("description") or ""
-        if desc and len(desc) > 200:
-            desc = desc[:200] + "..."
+        price_str = _fmt_price(item["price"]) if item["price"] else "unknown"
+        desc = _truncate_desc(item.get("description"))
         user_text = SCORE_USER.format(
             profile_json    = profile_json,
             reference_notes = notes_section,
@@ -496,13 +498,7 @@ def score_listings(
                 options={"temperature": 0.1},
                 think=False,
             )
-            raw = response["message"]["content"].strip()
-
-            if raw.startswith("```"):
-                raw = raw.split("```")[1]
-                if raw.startswith("json"):
-                    raw = raw[4:]
-            raw = raw.strip()
+            raw = _strip_json_fences(response["message"]["content"])
 
             result = json.loads(raw)
             score  = float(result["score"])
@@ -600,7 +596,6 @@ def run_recommender(
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    import sys
 
     logging.basicConfig(
         level=logging.INFO,
@@ -638,9 +633,8 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    _ensure_score_columns()
-
     if args.profile_only:
+        _ensure_score_columns()
         profile = build_taste_profile(force=args.force_profile)
         if profile:
             print("\nTaste profile:\n")

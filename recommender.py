@@ -10,7 +10,10 @@ Workflow:
 
 Both steps can be triggered:
   - From viewer.py via the /api/recommend route (button in UI)
-  - From the CLI: python recommender.py [--profile-only] [--limit N]
+  - From the CLI:
+      python recommender.py [--profile-only] [--limit N]
+      python recommender.py --rescore-all           # rescore every listing
+      python recommender.py --rescore-downvoted     # dev: rescore downvoted only
 
 Requirements:
   - Ollama running:  ollama serve
@@ -31,7 +34,7 @@ import ollama
 
 from config import (
     DB_PATH, DATA_DIR, IMAGE_DIR, OLLAMA_MODEL,
-    MAX_PROFILE_IMAGES, RECOMMEND_THRESHOLD,
+    MAX_PROFILE_IMAGES,
     TASTE_PROFILE_TIMEOUT_S, SCORING_TIMEOUT_S,
 )
 
@@ -58,16 +61,39 @@ def _unload_model() -> None:
         log.debug("Model unload skipped: %s", exc)
 
 
-# ── Image helpers ──────────────────────────────────────────────────────────────
-
 PROFILE_FILE = DATA_DIR / "taste_profile.json"
 _last_build_error: str | None = None
 
 # ── DB helpers ─────────────────────────────────────────────────────────────────
 
+def _strip_json_fences(raw: str) -> str:
+    """Strip markdown code fences from LLM JSON output."""
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("```")[1]
+        if raw.startswith("json"):
+            raw = raw[4:]
+    return raw.strip()
+
+
+def _truncate_desc(desc: str | None, max_len: int = 200) -> str:
+    """Truncate a description to max_len characters, appending '...' if truncated."""
+    if not desc:
+        return ""
+    if len(desc) > max_len:
+        return desc[:max_len] + "..."
+    return desc
+
+
+def _fmt_price(price) -> str:
+    """Format a price for display, or return a fallback string."""
+    return f"${price:.0f}" if price else "no price"
+
+
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
 
@@ -82,8 +108,6 @@ def _ensure_score_columns() -> None:
             conn.execute("ALTER TABLE listings ADD COLUMN score REAL DEFAULT NULL")
         if "score_reason" not in existing:
             conn.execute("ALTER TABLE listings ADD COLUMN score_reason TEXT DEFAULT NULL")
-        if "description" not in existing:
-            conn.execute("ALTER TABLE listings ADD COLUMN description TEXT DEFAULT NULL")
 
 
 # ── Image helpers ──────────────────────────────────────────────────────────────
@@ -187,7 +211,7 @@ def _profile_is_stale() -> bool:
             cur_dn = conn.execute(
                 "SELECT COUNT(*) FROM listings WHERE downvoted = 1 AND notes != ''"
             ).fetchone()[0]
-        return (current_saved > cached_saved) or (current_downvoted > cached_downvoted) \
+        return (current_saved != cached_saved) or (current_downvoted != cached_downvoted) \
             or (cur_sn != cached_sn) or (cur_dn != cached_dn)
     except Exception:
         return True
@@ -234,14 +258,9 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
     lines.append("=== LIKED (saved) ===")
     for i, item in enumerate(saved, 1):
         nwt_tag = " [NWT]" if item["is_nwt"] else ""
-        price   = f"${item['price']:.0f}" if item["price"] else "no price"
+        price = _fmt_price(item["price"])
         note_text = f" | Note: {item['notes']}" if item.get("notes") else ""
-        desc_text = ""
-        if item.get("description"):
-            desc = item["description"][:200]
-            if len(item["description"]) > 200:
-                desc += "..."
-            desc_text = f" | Desc: {desc}"
+        desc_text = f" | Desc: {_truncate_desc(item.get('description'))}"
         lines.append(
             f"{i}. {item['title'] or '(no title)'} — {price} — "
             f"Size {item['size'] or '?'}{nwt_tag}{note_text}{desc_text}"
@@ -259,14 +278,9 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         lines.append("\n=== DOWNVOTED (disliked) ===")
         for i, item in enumerate(downvoted, 1):
             nwt_tag = " [NWT]" if item["is_nwt"] else ""
-            price   = f"${item['price']:.0f}" if item["price"] else "no price"
+            price = _fmt_price(item["price"])
             note_text = f" | Note: {item['notes']}" if item.get("notes") else ""
-            desc_text = ""
-            if item.get("description"):
-                desc = item["description"][:200]
-                if len(item["description"]) > 200:
-                    desc += "..."
-                desc_text = f" | Desc: {desc}"
+            desc_text = f" | Desc: {_truncate_desc(item.get('description'))}"
             lines.append(
                 f"{i}. {item['title'] or '(no title)'} — {price} — "
                 f"Size {item['size'] or '?'}{nwt_tag}{note_text}{desc_text}"
@@ -297,14 +311,7 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
             options={"temperature": 0.1},
             think=False,
         )
-        raw = response["message"]["content"].strip()
-
-        # Strip markdown code fences if model wraps output anyway
-        if raw.startswith("```"):
-            raw = raw.split("```")[1]
-            if raw.startswith("json"):
-                raw = raw[4:]
-        raw = raw.strip()
+        raw = _strip_json_fences(response["message"]["content"])
 
         profile = json.loads(raw)
 
@@ -380,19 +387,34 @@ def _top_notes_for_scoring(limit: int = 25) -> list[tuple[str, str]]:
     return [(dict(r)["title"], dict(r)["notes"]) for r in rows]
 
 
-def _listings_to_score(limit: int | None = None) -> list[dict]:
-    """Fetch listings that have not yet been scored and are not downvoted."""
-    sql = """
+def _listings_to_score(
+    limit: int | None = None,
+    rescore_all: bool = False,
+    rescore_downvoted: bool = False,
+) -> list[dict]:
+    """Fetch listings to score.
+
+    Args:
+        rescore_all:        If True, score all listings regardless of
+                            whether they already have a score.
+        rescore_downvoted:  If True, score only downvoted listings.
+    """
+    if rescore_downvoted:
+        where = "downvoted = 1"
+    elif rescore_all:
+        where = "1=1"
+    else:
+        where = "score IS NULL AND (downvoted IS NULL OR downvoted = 0)"
+    sql = f"""
         SELECT listing_id, title, price, size, is_nwt, local_image, description
           FROM listings
-         WHERE score IS NULL
-           AND (downvoted IS NULL OR downvoted = 0)
+         WHERE {where}
          ORDER BY scraped_at DESC
     """
     if limit:
-        sql += f" LIMIT {limit}"
+        sql += " LIMIT ?"
     with _connect() as conn:
-        rows = conn.execute(sql).fetchall()
+        rows = conn.execute(sql, (limit,) if limit else ()).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -400,14 +422,18 @@ def score_listings(
     profile: dict,
     limit: int | None = None,
     progress_cb=None,
+    rescore_all: bool = False,
+    rescore_downvoted: bool = False,
 ) -> tuple[int, int]:
     """
-    Score all unscored listings against the given taste profile.
+    Score listings against the given taste profile.
 
     Args:
-        profile:     Taste profile dict from build_taste_profile()
-        limit:       Max listings to score in this run (None = all)
-        progress_cb: Optional callable(current, total) for progress reporting
+        profile:           Taste profile dict from build_taste_profile()
+        limit:             Max listings to score in this run (None = all)
+        progress_cb:       Optional callable(current, total) for progress reporting
+        rescore_all:       If True, rescore all listings regardless of score status
+        rescore_downvoted: If True, rescore only downvoted listings
 
     Returns:
         (scored_count, skipped_count)
@@ -416,7 +442,9 @@ def score_listings(
         log.warning("Empty taste profile — skipping scoring")
         return 0, 0
 
-    listings = _listings_to_score(limit)
+    listings = _listings_to_score(
+        limit, rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
+    )
     if not listings:
         log.info("No unscored listings found")
         return 0, 0
@@ -440,10 +468,8 @@ def score_listings(
         if progress_cb:
             progress_cb(i, len(listings))
 
-        price_str = f"${item['price']:.0f}" if item["price"] else "unknown"
-        desc = item.get("description") or ""
-        if desc and len(desc) > 200:
-            desc = desc[:200] + "..."
+        price_str = _fmt_price(item["price"]) if item["price"] else "unknown"
+        desc = _truncate_desc(item.get("description"))
         user_text = SCORE_USER.format(
             profile_json    = profile_json,
             reference_notes = notes_section,
@@ -472,13 +498,7 @@ def score_listings(
                 options={"temperature": 0.1},
                 think=False,
             )
-            raw = response["message"]["content"].strip()
-
-            if raw.startswith("```"):
-                raw = raw.split("```")[1]
-                if raw.startswith("json"):
-                    raw = raw[4:]
-            raw = raw.strip()
+            raw = _strip_json_fences(response["message"]["content"])
 
             result = json.loads(raw)
             score  = float(result["score"])
@@ -520,10 +540,21 @@ def run_recommender(
     force_profile: bool = False,
     limit: int | None = None,
     progress_cb=None,
+    rescore_all: bool = False,
+    rescore_downvoted: bool = False,
 ) -> dict:
     """
     Full recommender pipeline: build profile → score listings.
-    Returns a summary dict suitable for returning as a JSON API response.
+
+    Args:
+        force_profile:     Force rebuild the taste profile
+        limit:             Max listings to score (None = all)
+        progress_cb:       Optional callable(current, total)
+        rescore_all:       Rescore all listings, not just unscored
+        rescore_downvoted: Rescore only downvoted listings (dev option)
+
+    Returns:
+        Summary dict suitable for returning as a JSON API response.
     """
     _ensure_score_columns()
 
@@ -545,7 +576,10 @@ def run_recommender(
             "error": error_msg,
         }
 
-    scored, skipped = score_listings(profile, limit=limit, progress_cb=progress_cb)
+    scored, skipped = score_listings(
+        profile, limit=limit, progress_cb=progress_cb,
+        rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
+    )
 
     try:
         return {
@@ -562,7 +596,6 @@ def run_recommender(
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    import sys
 
     logging.basicConfig(
         level=logging.INFO,
@@ -583,16 +616,25 @@ if __name__ == "__main__":
         help="Force rebuild the taste profile even if it is current",
     )
     parser.add_argument(
+        "--rescore-all",
+        action="store_true",
+        help="Rescore all listings (not just unscored ones, including downvoted)",
+    )
+    parser.add_argument(
+        "--rescore-downvoted",
+        action="store_true",
+        help="Dev: rescore only downvoted listings",
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         default=None,
-        help="Max number of listings to score (default: all unscored)",
+        help="Max number of listings to score (default: all)",
     )
     args = parser.parse_args()
 
-    _ensure_score_columns()
-
     if args.profile_only:
+        _ensure_score_columns()
         profile = build_taste_profile(force=args.force_profile)
         if profile:
             print("\nTaste profile:\n")
@@ -603,6 +645,8 @@ if __name__ == "__main__":
         result = run_recommender(
             force_profile=args.force_profile,
             limit=args.limit,
+            rescore_all=args.rescore_all,
+            rescore_downvoted=args.rescore_downvoted,
         )
         if result["ok"]:
             print(f"\n✓ Scored {result['scored']} listings "

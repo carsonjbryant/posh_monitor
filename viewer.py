@@ -599,6 +599,8 @@ HTML_TEMPLATE = r"""
     --gold:      #c9962a;
     --sage:      #4a6741;
     --ghost:     #8a7a68;
+    --teal:      #1a8a8a;
+    --purple:    #7b4ab5;
     --card-bg:   #faf7f2;
     --shadow:    0 2px 12px rgba(26,16,8,0.10);
     --shadow-lg: 0 8px 32px rgba(26,16,8,0.16);
@@ -1558,6 +1560,30 @@ HTML_TEMPLATE = r"""
     vertical-align: middle;
     line-height: 1.5;
   }
+
+  /* ── Price chart method toggles ── */
+  .an-price-toggle {
+    display: flex; gap: 0.3rem; align-items: center;
+    margin-bottom: 0.6rem;
+  }
+  .an-price-toggle .an-btn {
+    background: transparent;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.2rem 0.6rem;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.58rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ghost);
+    cursor: pointer;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+  .an-price-toggle .an-btn:hover { border-color: var(--ink); color: var(--ink); }
+  .an-price-toggle .an-btn.active-gaussian { background: var(--gold); color: #fff; border-color: var(--gold); }
+  .an-price-toggle .an-btn.active-logkde   { background: var(--teal); color: #fff; border-color: var(--teal); }
+  .an-price-toggle .an-btn.active-lognormal { background: var(--purple); color: #fff; border-color: var(--purple); }
 
   /* ── Toast notifications ── */
   #toast-container {
@@ -2520,7 +2546,11 @@ function _resetRecommendBtn() {
 // Analytics
 // ══════════════════════════════════════════════════════════════════
 let _analyticsOpen   = false;
-let _chartInstances  = {};   // keyed by canvas id — destroyed on reload
+let _chartInstances       = {};   // keyed by canvas id — destroyed on reload
+let _lastPriceBuckets     = null;
+let _lastPriceValues      = null;
+let _lastOverflowCount    = 0;
+let _lastBreakdown        = null;
 
 function toggleAnalytics() {
   _analyticsOpen = !_analyticsOpen;
@@ -2542,6 +2572,7 @@ async function loadAnalytics() {
   renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown);
   renderGrowth(data.cumulative);
   renderRuns(data.runs);
+  _initPriceToggles();
 }
 
 // ── Chart.js shared defaults ───────────────────────────────────────
@@ -2712,8 +2743,80 @@ function _markerPlugin(ceiling, color, overflowCount) {
   };
 }
 
+// ── Price chart method toggles ───────────────────────────────────────
+let _priceMethods = new Set(['gaussian']);
+
+function _methodColor(m) {
+  return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : 'lognormal';
+}
+
+function _initPriceToggles() {
+  const bar = document.getElementById('an-price-toggles');
+  if (!bar) return;
+  bar.querySelectorAll('.an-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const method = btn.dataset.method;
+      if (_priceMethods.has(method)) {
+        if (_priceMethods.size > 1) {
+          _priceMethods.delete(method);
+          btn.classList.remove(`active-${_methodColor(method)}`);
+        }
+      } else {
+        _priceMethods.add(method);
+        btn.classList.add(`active-${_methodColor(method)}`);
+      }
+      renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
+    });
+  });
+}
+
+// ── Log-transformed KDE ────────────────────────────────────────────
+function logKdePoints(values, ceiling, bandwidth, nPoints = 200) {
+  const positive = values.filter(v => v > 0);
+  const n = positive.length;
+  if (n === 0) return null;
+  const logVals = positive.map(v => Math.log(v));
+  const logKde = gaussianKde(logVals, null, bandwidth, nPoints);
+  if (!logKde) return null;
+  const { points } = logKde;
+  const pointsOut = points.map(p => ({ x: Math.exp(p.x), y: p.y }));
+  const valid = pointsOut.filter(p => p.x < (ceiling || 250));
+  if (valid.length === 0) return null;
+  return { points: valid, xMin: valid[0].x, xMax: valid[valid.length - 1].x };
+}
+
+// ── Log-normal parametric PDF ──────────────────────────────────────
+function lognormalPdfPoints(values, nPoints = 200) {
+  const positive = values.filter(v => v > 0);
+  const n = positive.length;
+  if (n < 2) return null;
+  const logVals = positive.map(v => Math.log(v));
+  const mu = logVals.reduce((s, v) => s + v, 0) / n;
+  const sigma = Math.sqrt(logVals.reduce((s, v) => s + (v - mu) ** 2, 0) / (n - 1)) || 1;
+  const xMin = Math.max(0.01, Math.exp(mu - 3 * sigma));
+  const xMax = Math.min(250, Math.exp(mu + 3 * sigma));
+  const step = (xMax - xMin) / (nPoints - 1);
+  const sqrt2PI = Math.sqrt(2 * Math.PI);
+  const points = [];
+  for (let i = 0; i < nPoints; i++) {
+    const x = xMin + i * step;
+    if (x <= 0) continue;
+    const z = (Math.log(x) - mu) / sigma;
+    const density = Math.exp(-0.5 * z * z) / (x * sigma * sqrt2PI);
+    points.push({ x, y: density });
+  }
+  return { points, xMin: points[0]?.x ?? xMin, xMax };
+}
+
 function renderPriceHist(buckets, values, overflowCount, b) {
   _destroyChart('chart-price');
+
+  // Store for toggle re-render
+  _lastPriceBuckets = buckets;
+  _lastPriceValues  = values;
+  _lastOverflowCount = overflowCount;
+  _lastBreakdown    = b;
+
   const c = _chartDefaults();
 
   document.getElementById('an-price-sub').textContent =
@@ -2732,65 +2835,117 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     x: parseInt(lo) + BIN_WIDTH / 2,  // midpoint
     y: count,
   }));
-
-  // ── KDE smooth line with boundary reflection ─────────────────────
-  const kdeResult = gaussianKde(values, OVERFLOW_CEILING);
-  if (!kdeResult) return;
-  const { points: kdePoints, xMin, xMax } = kdeResult;
-  const kdeMax = Math.max(...kdePoints.map(p => p.y));
   const histMax = Math.max(...Object.values(bins), 1);
-  const scale = histMax / (kdeMax || 1);
-  const kdeDataset = kdePoints.map(p => ({ x: p.x, y: p.y * scale }));
 
-  // Snap x-axis to $20-aligned ticks
-  const xFloor = Math.floor(Math.min(xMin, 0) / BIN_WIDTH) * BIN_WIDTH;
-  const xCeil  = Math.min(Math.ceil(xMax / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
+  // ── Compute active KDE/distribution curves ───────────────────────
+  const activeCurves = [];
+
+  if (_priceMethods.has('gaussian')) {
+    const kdeResult = gaussianKde(values, OVERFLOW_CEILING);
+    if (kdeResult) {
+      const { points } = kdeResult;
+      const max = Math.max(...points.map(p => p.y));
+      const scale = histMax / (max || 1);
+      activeCurves.push({
+        label: 'Gaussian KDE', type: 'line',
+        data: points.map(p => ({ x: p.x, y: p.y * scale })),
+        color: c.gold,
+      });
+    }
+  }
+
+  if (_priceMethods.has('logKde')) {
+    const kdeResult = logKdePoints(values, OVERFLOW_CEILING);
+    if (kdeResult) {
+      const { points } = kdeResult;
+      const max = Math.max(...points.map(p => p.y));
+      const scale = histMax / (max || 1);
+      activeCurves.push({
+        label: 'Log KDE', type: 'line',
+        data: points.map(p => ({ x: p.x, y: p.y * scale })),
+        color: c.teal,
+      });
+    }
+  }
+
+  if (_priceMethods.has('lognormal')) {
+    const kdeResult = lognormalPdfPoints(values);
+    if (kdeResult) {
+      const { points } = kdeResult;
+      const max = Math.max(...points.map(p => p.y));
+      const scale = histMax / (max || 1);
+      activeCurves.push({
+        label: 'Log-Normal', type: 'line',
+        data: points.map(p => ({ x: p.x, y: p.y * scale })),
+        color: c.purple,
+      });
+    }
+  }
+
+  // ── Compute x-axis range from all active curves ──────────────────
+  let xFloor = 0;
+  let xCeil = OVERFLOW_CEILING;
+  for (const curve of activeCurves) {
+    const min = curve.data[0]?.x ?? 0;
+    const max = curve.data[curve.data.length - 1]?.x ?? OVERFLOW_CEILING;
+    xFloor = Math.min(xFloor, min);
+    xCeil = Math.max(xCeil, max);
+  }
+  xFloor = Math.floor(Math.min(xFloor, 0) / BIN_WIDTH) * BIN_WIDTH;
+  xCeil  = Math.min(Math.ceil(xCeil / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
+
+  // ── Build Chart.js datasets ──────────────────────────────────────
+  const datasets = [
+    {
+      label: 'Histogram',
+      data: histData,
+      backgroundColor: c.sage + '33',
+      borderWidth: 0,
+      barPercentage: 1.0,
+      categoryPercentage: 0.85,
+      xAxisID: 'x',
+      yAxisID: 'y',
+    },
+    ...activeCurves.map(curve => ({
+      label: curve.label, type: curve.type,
+      data: curve.data,
+      borderColor: curve.color,
+      backgroundColor: curve.color + '18',
+      borderWidth: 2,
+      pointRadius: 0,
+      fill: false,
+      tension: 0.4,
+      xAxisID: 'x',
+      yAxisID: 'y',
+    })),
+  ];
 
   _chartInstances['chart-price'] = new Chart(
     document.getElementById('chart-price'),
     {
       type: 'bar',
-      data: {
-        datasets: [
-          {
-            label: 'Histogram',
-            data: histData,
-            backgroundColor: c.sage + '33',
-            borderWidth: 0,
-            barPercentage: 1.0,
-            categoryPercentage: 0.85,
-            xAxisID: 'x',
-            yAxisID: 'y',
-          },
-          {
-            label: 'Density',
-            type: 'line',
-            data: kdeDataset,
-            borderColor: c.gold,
-            backgroundColor: c.gold + '18',
-            borderWidth: 2,
-            pointRadius: 0,
-            fill: true,
-            tension: 0.4,
-            xAxisID: 'x',
-            yAxisID: 'y',
-          },
-        ],
-      },
+      data: { datasets },
       options: {
         ..._baseOpts(c),
-        plugins: { ..._baseOpts(c).plugins,
+        plugins: {
+          ..._baseOpts(c).plugins,
+          legend: {
+            display: activeCurves.length > 0,
+            labels: {
+              color: c.ghost, font: { family: "'DM Mono', monospace", size: 9 },
+              boxWidth: 12, boxHeight: 2, padding: 8,
+            }
+          },
           tooltip: {
             ..._baseOpts(c).plugins.tooltip,
             mode: 'index',
             callbacks: {
               title: () => '',
               label: ctx => {
-                if (ctx.dataset.label === 'Density')
-                  return ` KDE: $${ctx.raw.x.toFixed(0)}`;
-                const lo = (Math.floor(ctx.raw.x / BIN_WIDTH) * BIN_WIDTH);
-                const hi = lo + BIN_WIDTH;
-                return ` ${ctx.raw.y}  $${lo}–$${hi}`;
+                if (ctx.dataset.type === 'line')
+                  return ` ${ctx.dataset.label}: $${ctx.raw.x.toFixed(0)}`;
+                const lo = Math.floor(ctx.raw.x / BIN_WIDTH) * BIN_WIDTH;
+                return ` ${ctx.raw.y}  $${lo}–$${lo + BIN_WIDTH}`;
               }
             }
           }
@@ -2798,8 +2953,7 @@ function renderPriceHist(buckets, values, overflowCount, b) {
         scales: {
           x: {
             type: 'linear',
-            min: xFloor,
-            max: xCeil,
+            min: xFloor, max: xCeil,
             ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: BIN_WIDTH, callback: v => '$' + v },
             title: { display: true, text: 'Price ($)', color: c.ghost, font: { size: 10 } },
           },
@@ -2994,6 +3148,11 @@ function esc(str) {
     </div>
     <div class="an-card an-card--half">
       <div class="an-card__label">Price Distribution</div>
+      <div class="an-price-toggle" id="an-price-toggles">
+        <button class="an-btn active-gaussian" data-method="gaussian">Gaussian KDE</button>
+        <button class="an-btn" data-method="logKde">Log KDE</button>
+        <button class="an-btn" data-method="lognormal">Log-Normal</button>
+      </div>
       <div class="an-card__sub" id="an-price-sub"></div>
       <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>
     </div>

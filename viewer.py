@@ -2594,20 +2594,13 @@ function _baseOpts(c) {
 
 // ── Summary stat row ──────────────────────────────────────────────
 function renderSummary(b) {
-  const fmt  = (v) => v == null ? '—' : v;
-  const fmtP = (v) => v == null ? '—' : `$${Number(v).toFixed(0)}`;
+  const fmt = (v) => v == null ? '—' : v;
   const items = [
     { num: fmt(b.total),       label: 'Total',       cls: '' },
     { num: fmt(b.saved),       label: 'Saved',       cls: 'an-stat--gold' },
-    { num: fmt(b.recommended), label: 'Rec. (7+)',   cls: 'an-stat--gold' },
     { num: fmt(b.nwt),         label: 'NWT',         cls: 'an-stat--accent' },
     { num: fmt(b.reviewed),    label: 'Reviewed',    cls: '' },
     { num: fmt(b.downvoted),   label: 'Downvoted',   cls: 'an-stat--accent' },
-    { num: fmt(b.scored),      label: 'Scored',      cls: '' },
-    { num: fmt(b.avg_score),   label: 'Avg Score',   cls: 'an-stat--sage' },
-    { num: fmtP(b.avg_price),  label: 'Avg Price',   cls: '' },
-    { num: fmtP(b.min_price),  label: 'Min Price',   cls: '' },
-    { num: fmtP(b.max_price),  label: 'Max Price',   cls: '' },
   ];
   document.getElementById('an-summary').innerHTML = items.map(i => `
     <div class="an-stat ${i.cls}">
@@ -2625,7 +2618,7 @@ function renderScoreHist(hist, b) {
   const colors = labels.map(l => parseInt(l) >= 7 ? c.gold : c.rule);
 
   document.getElementById('an-score-sub').textContent =
-    `${b.scored} scored listings · avg ${b.avg_score ?? '—'}/10`;
+    `${b.scored} scored listings · ${b.recommended} recommended · avg ${b.avg_score ?? '—'}/10`;
 
   _chartInstances['chart-score'] = new Chart(
     document.getElementById('chart-score'),
@@ -2726,23 +2719,32 @@ function renderPriceHist(buckets, values, overflowCount, b) {
   document.getElementById('an-price-sub').textContent =
     `$${b.min_price ?? '—'} – $${b.max_price ?? '—'} · avg $${b.avg_price ?? '—'}`;
 
-  // ── Floating bars: [lo, hi] range → count ────────────────────────
+  // ── $20-binned histogram ─────────────────────────────────────────
+  const BIN_WIDTH = 20;
   const OVERFLOW_CEILING = 250;
-  const histData = buckets.map(bkt => {
-    const m = bkt.label.match(/\$(\d+)[^\d]+\$?(\d+)/);
-    const lo = m ? parseInt(m[1]) : bkt.mid - 5;
-    const hi = m ? parseInt(m[2]) : bkt.mid + 5;
-    return { x: [lo, hi], y: bkt.count };
-  });
+  const bins = {};
+  for (const v of values) {
+    if (v >= OVERFLOW_CEILING) continue;
+    const binStart = Math.floor(v / BIN_WIDTH) * BIN_WIDTH;
+    bins[binStart] = (bins[binStart] || 0) + 1;
+  }
+  const histData = Object.entries(bins).map(([lo, count]) => ({
+    x: parseInt(lo) + BIN_WIDTH / 2,  // midpoint
+    y: count,
+  }));
 
   // ── KDE smooth line with boundary reflection ─────────────────────
   const kdeResult = gaussianKde(values, OVERFLOW_CEILING);
   if (!kdeResult) return;
   const { points: kdePoints, xMin, xMax } = kdeResult;
   const kdeMax = Math.max(...kdePoints.map(p => p.y));
-  const histMax = Math.max(...buckets.map(b => b.count), 1);
+  const histMax = Math.max(...Object.values(bins), 1);
   const scale = histMax / (kdeMax || 1);
   const kdeDataset = kdePoints.map(p => ({ x: p.x, y: p.y * scale }));
+
+  // Snap x-axis to $20-aligned ticks
+  const xFloor = Math.floor(Math.min(xMin, 0) / BIN_WIDTH) * BIN_WIDTH;
+  const xCeil  = Math.min(Math.ceil(xMax / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
 
   _chartInstances['chart-price'] = new Chart(
     document.getElementById('chart-price'),
@@ -2756,7 +2758,7 @@ function renderPriceHist(buckets, values, overflowCount, b) {
             backgroundColor: c.sage + '33',
             borderWidth: 0,
             barPercentage: 1.0,
-            categoryPercentage: 1.0,
+            categoryPercentage: 0.85,
             xAxisID: 'x',
             yAxisID: 'y',
           },
@@ -2786,8 +2788,9 @@ function renderPriceHist(buckets, values, overflowCount, b) {
               label: ctx => {
                 if (ctx.dataset.label === 'Density')
                   return ` KDE: $${ctx.raw.x.toFixed(0)}`;
-                const bkt = buckets[ctx.dataIndex];
-                return ` ${ctx.raw.y} listings  (${bkt?.label ?? ''})`;
+                const lo = (Math.floor(ctx.raw.x / BIN_WIDTH) * BIN_WIDTH);
+                const hi = lo + BIN_WIDTH;
+                return ` ${ctx.raw.y}  $${lo}–$${hi}`;
               }
             }
           }
@@ -2795,9 +2798,9 @@ function renderPriceHist(buckets, values, overflowCount, b) {
         scales: {
           x: {
             type: 'linear',
-            min: xMin,
-            max: Math.min(xMax, OVERFLOW_CEILING),
-            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: 20, callback: v => '$' + v },
+            min: xFloor,
+            max: xCeil,
+            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: BIN_WIDTH, callback: v => '$' + v },
             title: { display: true, text: 'Price ($)', color: c.ghost, font: { size: 10 } },
           },
           y: { ..._baseOpts(c).scales.y, title: { display: true, text: 'Count', color: c.ghost, font: { size: 10 } } },
@@ -2889,9 +2892,9 @@ function renderRuns(runs) {
       data: {
         labels,
         datasets: [
-          { label: 'New', data: newData, backgroundColor: colors, borderRadius: 2 },
           { label: 'Total scraped', data: totData,
             backgroundColor: c.rule + '55', borderRadius: 2 },
+          { label: 'New', data: newData, backgroundColor: colors, borderRadius: 2, yAxisID: 'y1' },
         ],
       },
       options: {
@@ -2910,10 +2913,32 @@ function renderRuns(runs) {
             }
           },
         },
-        scales: { ..._baseOpts(c).scales,
+        scales: {
+          ..._baseOpts(c).scales,
           x: { ..._baseOpts(c).scales.x,
             ticks: { ..._baseOpts(c).scales.x.ticks, maxTicksLimit: 12 }
-          }
+          },
+          y: {
+            ..._baseOpts(c).scales.y,
+            title: { display: true, text: 'Total scraped', color: c.ghost, font: { family: "'DM Mono', monospace", size: 10 } },
+            position: 'left',
+            beginAtZero: true,
+            suggestedMax: Math.max(...totData) * 1.15 || 100,
+            ticks: { ..._baseOpts(c).scales.y.ticks,
+              callback: v => Number(v).toLocaleString()
+            },
+          },
+          y1: {
+            ..._baseOpts(c).scales.y,
+            title: { display: true, text: 'New', color: c.sage, font: { family: "'DM Mono', monospace", size: 10 } },
+            position: 'right',
+            grid: { display: false },
+            beginAtZero: true,
+            suggestedMax: Math.max(...newData) * 1.5 || 20,
+            ticks: { ..._baseOpts(c).scales.y.ticks,
+              callback: v => Number(v).toFixed(0)
+            },
+          },
         },
       },
     }
@@ -2983,7 +3008,7 @@ function esc(str) {
     </div>
     <div class="an-card an-card--half">
       <div class="an-card__label">Scrape Run History</div>
-      <div class="an-card__sub">New listings per run (last 60)</div>
+      <div class="an-card__sub">New &amp; total scraped per run (last 60)</div>
       <div class="an-chart-wrap"><canvas id="chart-runs"></canvas></div>
     </div>
   </div>

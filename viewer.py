@@ -2583,6 +2583,8 @@ function _chartDefaults() {
     ghost:  style.getPropertyValue('--ghost').trim()  || '#8a7a68',
     rule:   style.getPropertyValue('--rule').trim()   || '#c8b89a',
     gold:   style.getPropertyValue('--gold').trim()   || '#c9962a',
+    teal:   style.getPropertyValue('--teal').trim()   || '#1a8a8a',
+    purple: style.getPropertyValue('--purple').trim() || '#7b4ab5',
     accent: style.getPropertyValue('--accent').trim() || '#b5341a',
     sage:   style.getPropertyValue('--sage').trim()   || '#4a6741',
     cream:  style.getPropertyValue('--cream').trim()  || '#ede7d8',
@@ -2744,7 +2746,7 @@ function _markerPlugin(ceiling, color, overflowCount) {
 }
 
 // ── Price chart method toggles ───────────────────────────────────────
-let _priceMethods = new Set(['gaussian']);
+let _priceMethods = new Set(['lognormal']);
 
 function _methodColor(m) {
   return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : 'lognormal';
@@ -2757,10 +2759,8 @@ function _initPriceToggles() {
     btn.addEventListener('click', () => {
       const method = btn.dataset.method;
       if (_priceMethods.has(method)) {
-        if (_priceMethods.size > 1) {
-          _priceMethods.delete(method);
-          btn.classList.remove(`active-${_methodColor(method)}`);
-        }
+        _priceMethods.delete(method);
+        btn.classList.remove(`active-${_methodColor(method)}`);
       } else {
         _priceMethods.add(method);
         btn.classList.add(`active-${_methodColor(method)}`);
@@ -3149,9 +3149,9 @@ function esc(str) {
     <div class="an-card an-card--half">
       <div class="an-card__label">Price Distribution</div>
       <div class="an-price-toggle" id="an-price-toggles">
-        <button class="an-btn active-gaussian" data-method="gaussian">Gaussian KDE</button>
+        <button class="an-btn active-lognormal" data-method="lognormal">Log-Normal</button>
+        <button class="an-btn" data-method="gaussian">Gaussian KDE</button>
         <button class="an-btn" data-method="logKde">Log KDE</button>
-        <button class="an-btn" data-method="lognormal">Log-Normal</button>
       </div>
       <div class="an-card__sub" id="an-price-sub"></div>
       <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>

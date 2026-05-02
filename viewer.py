@@ -187,7 +187,7 @@ def api_stats():
             "SELECT COUNT(*) FROM listings WHERE score IS NULL"
         ).fetchone()[0]
         last_run = conn.execute(
-            "SELECT finished_at, status FROM scrape_runs ORDER BY id DESC LIMIT 1"
+            "SELECT started_at, finished_at, status FROM scrape_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
 
     return jsonify({
@@ -1977,8 +1977,9 @@ async function loadStats() {
   _updateRecommendBtn();
 
   if (d.last_run) {
-    const dt  = new Date(d.last_run.finished_at).toLocaleString();
-    const cls = d.last_run.status === 'ok' ? 'run-ok' : 'run-err';
+    const ts  = d.last_run.finished_at || d.last_run.started_at;
+    const dt  = ts ? new Date(ts).toLocaleString() : '—';
+    const cls = d.last_run.status === 'ok' ? 'run-ok' : d.last_run.status === 'running' ? 'run-ok' : 'run-err';
     document.getElementById('last-run').innerHTML =
       `Last scrape: <span class="${cls}">${dt} &mdash; ${d.last_run.status}</span>`;
   }

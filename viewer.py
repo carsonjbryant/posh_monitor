@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import random
 import sqlite3
 import sys
@@ -38,6 +39,72 @@ logging.basicConfig(
         logging.FileHandler(_MONITOR_LOG, encoding="utf-8"),
     ],
 )
+
+# ── Bayesian Blocks (Vanderplas 2012, adapted from Jake Vanderplas' reference) ──
+
+def bayesian_blocks(t):
+    """Bayesian Blocks Implementation
+
+    By Jake Vanderplas.  License: BSD
+    Based on algorithm outlined in http://adsabs.harvard.edu/abs/2012arXiv1207.5578S
+
+    Parameters
+    ----------
+    t : array-like
+        data to be histogrammed
+
+    Returns
+    -------
+    edges : ndarray
+        array containing the (N+1) bin edges
+    """
+    t = sorted(t)
+    N = len(t)
+    if N == 0:
+        return []
+
+    # create length-(N + 1) array of cell edges
+    edges = [t[0]] + [0.5 * (t[i + 1] + t[i]) for i in range(N - 1)] + [t[-1]]
+    block_length = [t[-1] - e for e in edges]
+
+    # arrays needed for the iteration
+    nn_vec = [1] * N
+    best = [0.0] * N
+    last = [0] * N
+
+    #-----------------------------------------------------------------
+    # Start with first data cell; add one cell at each iteration
+    #-----------------------------------------------------------------
+    for K in range(N):
+        width = [block_length[i] - block_length[K + 1] for i in range(K + 1)]
+        count_vec = [sum(nn_vec[i:min(K + 1, N)]) for i in range(K + 1)][::-1]
+        count_vec = [max(c, 1e-10) for c in count_vec]  # avoid log(0)
+
+        fit_vec = [c * (math.log(c) - math.log(w)) for c, w in zip(count_vec, width)]
+        for i in range(1, len(fit_vec)):
+            fit_vec[i] += best[i - 1]
+        fit_vec -= [4.0] * len(fit_vec)
+
+        i_max = max(range(len(fit_vec)), key=lambda i: fit_vec[i])
+        last[K] = i_max
+        best[K] = fit_vec[i_max]
+
+    #-----------------------------------------------------------------
+    # Recover changepoints by iteratively peeling off the last block
+    #-----------------------------------------------------------------
+    change_points = [0] * N
+    i_cp = N
+    ind = N
+    while True:
+        i_cp -= 1
+        change_points[i_cp] = ind
+        if ind == 0:
+            break
+        ind = last[ind - 1]
+    change_points = change_points[i_cp:]
+
+    return [edges[cp] for cp in change_points]
+
 
 app = Flask(__name__)
 
@@ -238,6 +305,21 @@ def api_analytics():
                 price_buckets_by_key[key]["count"] += 1
         price_buckets = sorted(price_buckets_by_key.values(), key=lambda x: x["mid"])
 
+        # ── Bayesian Blocks adaptive bins (optional) ────────────────────────
+        bayes_bins = None
+        if request.args.get("bayes") == "1" and prices:
+            edges = bayesian_blocks(prices)
+            # Filter to [0, CEILING] range
+            edges = [e for e in edges if 0 <= e <= BUCKET_CEILING]
+            if len(edges) >= 2:
+                # Count values per bin
+                bayes_bins = []
+                for i in range(len(edges) - 1):
+                    lo, hi = edges[i], edges[i + 1]
+                    count = sum(1 for p in prices if lo <= p < hi)
+                    if count > 0:
+                        bayes_bins.append({"lo": round(lo, 2), "hi": round(hi, 2), "count": count})
+
         # ── Cumulative listings over time (by day) ──────────────────────────
         daily_rows = conn.execute("""
             SELECT DATE(first_seen_at) AS day, COUNT(*) AS cnt
@@ -284,6 +366,7 @@ def api_analytics():
         "price_buckets": price_buckets,
         "price_values":  prices,
         "overflow_count": overflow_count,
+        "bayes_bins":    bayes_bins,
         "cumulative":   cumulative,
         "runs":         runs,
         "breakdown":    dict(breakdown),
@@ -1584,6 +1667,7 @@ HTML_TEMPLATE = r"""
   .an-price-toggle .an-btn.active-gaussian { background: var(--gold); color: #fff; border-color: var(--gold); }
   .an-price-toggle .an-btn.active-logkde   { background: var(--teal); color: #fff; border-color: var(--teal); }
   .an-price-toggle .an-btn.active-lognormal { background: var(--purple); color: #fff; border-color: var(--purple); }
+  .an-price-toggle .an-btn.active-bayes     { background: var(--gold); color: #fff; border-color: var(--gold); }
 
   /* ── Toast notifications ── */
   #toast-container {
@@ -2565,11 +2649,12 @@ function toggleAnalytics() {
 }
 
 async function loadAnalytics() {
-  const r    = await fetch('/api/analytics');
+  const url = _useBayesBlocks ? '/api/analytics?bayes=1' : '/api/analytics';
+  const r    = await fetch(url);
   const data = await r.json();
   renderSummary(data.breakdown);
   renderScoreHist(data.score_hist, data.breakdown);
-  renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown);
+  renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown, data.bayes_bins);
   renderGrowth(data.cumulative);
   renderRuns(data.runs);
   _initPriceToggles();
@@ -2827,25 +2912,31 @@ function _markerPlugin(ceiling, color, overflowCount) {
 
 // ── Price chart method toggles ───────────────────────────────────────
 let _priceMethods = new Set(['lognormal']);
+let _useBayesBlocks = false;
 
 function _methodColor(m) {
-  return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : 'lognormal';
+  return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : m === 'bayes' ? 'bayes' : 'lognormal';
 }
 
 function _initPriceToggles() {
   const bar = document.getElementById('an-price-toggles');
   if (!bar) return;
   bar.querySelectorAll('.an-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const method = btn.dataset.method;
-      if (_priceMethods.has(method)) {
+      if (method === 'bayes') {
+        _useBayesBlocks = !_useBayesBlocks;
+        btn.classList.toggle('active-bayes', _useBayesBlocks);
+        await loadAnalytics();
+      } else if (_priceMethods.has(method)) {
         _priceMethods.delete(method);
         btn.classList.remove(`active-${_methodColor(method)}`);
+        renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
       } else {
         _priceMethods.add(method);
         btn.classList.add(`active-${_methodColor(method)}`);
+        renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
       }
-      renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
     });
   });
 }
@@ -2888,7 +2979,7 @@ function lognormalPdfPoints(values, nPoints = 200) {
   return { points, xMin: points[0]?.x ?? xMin, xMax };
 }
 
-function renderPriceHist(buckets, values, overflowCount, b) {
+function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
   _destroyChart('chart-price');
 
   // Store for toggle re-render
@@ -2902,18 +2993,39 @@ function renderPriceHist(buckets, values, overflowCount, b) {
   document.getElementById('an-price-sub').textContent =
     `$${b.min_price ?? '—'} – $${b.max_price ?? '—'} · avg $${b.avg_price ?? '—'}`;
 
-  // ── $20-binned histogram ─────────────────────────────────────────
-  const BIN_WIDTH = 10;
   const OVERFLOW_CEILING = 250;
-  const bins = {};
-  for (const v of values) {
-    if (v >= OVERFLOW_CEILING) continue;
-    const binStart = Math.floor(v / BIN_WIDTH) * BIN_WIDTH;
-    bins[binStart] = (bins[binStart] || 0) + 1;
-  }
-  const histMax = Math.max(...Object.values(bins), 1);
 
-  // ── Compute active KDE/distribution curves (button order) ────────
+  // ── Histogram bin data (fixed-width or Bayesian Blocks) ────────────
+  let histEntries, histMax, xCeil, tickStep;
+
+  if (bayesBins && bayesBins.length > 0) {
+    // Bayesian Blocks: variable-width bins from Python
+    histEntries = bayesBins;
+    histMax = Math.max(...bayesBins.map(b => b.count), 1);
+    xCeil = OVERFLOW_CEILING;
+    tickStep = 25;
+  } else {
+    // Fixed-width $10 bins
+    const BIN_WIDTH = 10;
+    const bins = {};
+    for (const v of values) {
+      if (v >= OVERFLOW_CEILING) continue;
+      const binStart = Math.floor(v / BIN_WIDTH) * BIN_WIDTH;
+      bins[binStart] = (bins[binStart] || 0) + 1;
+    }
+    histEntries = Object.entries(bins).map(([lo, count]) => ({ lo: parseInt(lo), hi: parseInt(lo) + BIN_WIDTH, count }));
+    histMax = Math.max(...Object.values(bins), 1);
+    let xCeilRaw = OVERFLOW_CEILING;
+    for (const curve of []) {
+      const max = curve.data?.[curve.data.length - 1]?.x ?? OVERFLOW_CEILING;
+      xCeilRaw = Math.max(xCeilRaw, max);
+    }
+    xCeil = Math.min(Math.ceil(xCeilRaw / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
+    tickStep = BIN_WIDTH;
+  }
+
+  // ── Compute x-axis ceiling from all active KDE curves ──────────────
+  let curveXCeil = OVERFLOW_CEILING;
   const activeCurves = [];
 
   if (_priceMethods.has('lognormal')) {
@@ -2958,17 +3070,14 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     }
   }
 
-  // ── Compute x-axis ceiling from all active curves ────────────────
-  let xCeil = OVERFLOW_CEILING;
   for (const curve of activeCurves) {
     const max = curve.data[curve.data.length - 1]?.x ?? OVERFLOW_CEILING;
-    xCeil = Math.max(xCeil, max);
+    curveXCeil = Math.max(curveXCeil, max);
   }
-  xCeil  = Math.min(Math.ceil(xCeil / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
+  xCeil = Math.min(Math.ceil(curveXCeil / tickStep) * tickStep, OVERFLOW_CEILING);
 
   // ── Build Chart.js datasets (legend order: Histogram, Log-Normal, Gaussian KDE, Log KDE) ─
   // Histogram data stored for custom rectangle drawing
-  const histEntries = Object.entries(bins).map(([lo, count]) => ({ lo: parseInt(lo), count }));
   const datasets = [
     {
       label: 'Histogram',
@@ -2990,22 +3099,39 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     })),
   ];
 
-  // ── Custom plugin: draw histogram bars with edges at clean bin boundaries ─
+  // ── Custom plugin: draw histogram bars (fixed or variable-width) ──
+  const isBayes = !!bayesBins;
   const histBarPlugin = {
     id: 'histBars',
     afterDatasetsDraw: (chart) => {
       const { ctx, chartArea, scales } = chart;
       const yTop = chartArea.top;
       const yBot = chartArea.bottom;
-      for (const { lo, count } of histEntries) {
-        const x0 = scales.x.getPixelForValue(lo);
-        const x1 = scales.x.getPixelForValue(lo + BIN_WIDTH);
-        const barH = (count / histMax) * (yBot - yTop);
+      for (const entry of histEntries) {
+        const x0 = scales.x.getPixelForValue(entry.lo);
+        const x1 = scales.x.getPixelForValue(entry.hi);
+        const barH = (entry.count / histMax) * (yBot - yTop);
         ctx.fillStyle = c.sage + '33';
         ctx.fillRect(x0, yBot - barH, x1 - x0, barH);
       }
     },
   };
+
+  // ── Tooltip: find bin range for a given x value ───────────────────
+  function _tooltipBinLabel(xVal) {
+    if (isBayes) {
+      // Binary-search bayesBins for the bin containing xVal
+      const lo = Math.round(xVal);
+      for (const b of bayesBins) {
+        if (lo >= b.lo && lo < b.hi)
+          return ` ${b.count}  $${b.lo}–$${b.hi}`;
+      }
+      return ` ${histMax}  $${Math.round(xVal)}`;
+    }
+    const BIN_WIDTH = 10;
+    const lo = Math.floor(xVal / BIN_WIDTH) * BIN_WIDTH;
+    return ` ${histEntries.find(e => e.lo === lo)?.count ?? 0}  $${lo}–$${lo + BIN_WIDTH}`;
+  }
 
   _chartInstances['chart-price'] = new Chart(
     document.getElementById('chart-price'),
@@ -3031,8 +3157,7 @@ function renderPriceHist(buckets, values, overflowCount, b) {
               label: ctx => {
                 if (ctx.dataset.type === 'line')
                   return ` ${ctx.dataset.label}: $${ctx.raw.x.toFixed(0)}`;
-                const lo = Math.floor(ctx.raw.x / BIN_WIDTH) * BIN_WIDTH;
-                return ` ${ctx.raw.y}  $${lo}–$${lo + BIN_WIDTH}`;
+                return _tooltipBinLabel(ctx.raw.x);
               }
             }
           }
@@ -3042,7 +3167,7 @@ function renderPriceHist(buckets, values, overflowCount, b) {
             type: 'linear',
             offset: false,
             min: 0, max: xCeil,
-            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: BIN_WIDTH, callback: v => '$' + v, maxRotation: 90, minRotation: 90 },
+            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: tickStep, callback: v => '$' + v, maxRotation: 90, minRotation: 90 },
             grid: { color: c.rule + '44', offset: false },
             title: { display: true, text: 'Price ($)', color: c.ghost, font: { size: 10 } },
           },
@@ -3241,6 +3366,7 @@ function esc(str) {
         <button class="an-btn active-lognormal" data-method="lognormal">Log-Normal</button>
         <button class="an-btn" data-method="gaussian">Gaussian KDE</button>
         <button class="an-btn" data-method="logKde">Log KDE</button>
+        <button class="an-btn" data-method="bayes">Bayes Blocks</button>
       </div>
       <div class="an-card__sub" id="an-price-sub"></div>
       <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>

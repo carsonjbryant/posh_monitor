@@ -1654,15 +1654,15 @@ HTML_TEMPLATE = r"""
           <div class="stat__num" id="s-total">—</div>
           <div class="stat__label">Total</div>
         </div>
-        <div class="stat stat--accent">
-          <div class="stat__num" id="s-today">—</div>
-          <div class="stat__label">Today</div>
-        </div>
         <div class="stat stat--gold">
           <div class="stat__num" id="s-interest">—</div>
           <div class="stat__label">Saved</div>
         </div>
         <div class="stat stat--sage">
+          <div class="stat__num" id="s-today">—</div>
+          <div class="stat__label">Today</div>
+        </div>
+        <div class="stat stat--accent">
           <div class="stat__num" id="s-unrev">—</div>
           <div class="stat__label">Unseen</div>
         </div>
@@ -2628,12 +2628,16 @@ function _baseOpts(c) {
 // ── Summary stat row ──────────────────────────────────────────────
 function renderSummary(b) {
   const fmt = (v) => v == null ? '—' : v;
+  const reviewed = b.reviewed ?? 0;
+  const saved = b.saved ?? 0;
+  const downvoted = b.downvoted ?? 0;
+  const total = b.total ?? 0;
+  const pct = (n) => total > 0 ? ((n / total) * 100).toFixed(1) : '0.0';
   const items = [
-    { num: fmt(b.total),       label: 'Total',       cls: '' },
-    { num: fmt(b.saved),       label: 'Saved',       cls: 'an-stat--gold' },
-    { num: fmt(b.nwt),         label: 'NWT',         cls: 'an-stat--accent' },
-    { num: fmt(b.reviewed),    label: 'Reviewed',    cls: '' },
-    { num: fmt(b.downvoted),   label: 'Downvoted',   cls: 'an-stat--accent' },
+    { num: `${reviewed} / ${total}`,   label: `${pct(reviewed)}% reviewed`,   cls: '' },
+    { num: `${saved} / ${total}`,      label: `${pct(saved)}% saved`,         cls: 'an-stat--gold' },
+    { num: `${downvoted} / ${total}`,  label: `${pct(downvoted)}% downvoted`, cls: 'an-stat--accent' },
+    { num: fmt(b.nwt),                 label: 'NWT',                         cls: 'an-stat--accent' },
   ];
   document.getElementById('an-summary').innerHTML = items.map(i => `
     <div class="an-stat ${i.cls}">
@@ -2651,7 +2655,44 @@ function renderScoreHist(hist, b) {
   const colors = labels.map(l => parseInt(l) >= 7 ? c.gold : c.rule);
 
   document.getElementById('an-score-sub').textContent =
-    `${b.scored} scored listings · ${b.recommended} recommended · avg ${b.avg_score ?? '—'}/10`;
+    `${b.scored} scored listings · ${b.recommended} recommended`;
+
+  // ── Custom plugin: draw avg score vertical dashed line ───────────
+  const avgScore = (b.avg_score != null && b.avg_score !== '—') ? parseFloat(b.avg_score) : null;
+  const avgLinePlugin = {
+    id: 'avgScoreLine',
+    afterDraw: (chart) => {
+      if (avgScore == null) return;
+      const { ctx, chartArea, scales } = chart;
+      const x = scales.x.getPixelForValue(avgScore);
+      if (x < chartArea.left || x > chartArea.right) return;
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = c.gold;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, chartArea.top);
+      ctx.lineTo(x, chartArea.bottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Label pill inside chart area at top
+      const label = `Average: ${avgScore.toFixed(1)}`;
+      const metrics = ctx.measureText(label);
+      const pad = 4;
+      const pillW = metrics.width + pad * 2;
+      const pillH = 14;
+      const pillX = Math.max(chartArea.left + 2, Math.min(x - pillW / 2, chartArea.right - pillW - 2));
+      const pillY = chartArea.top + 2;
+      ctx.fillStyle = c.ink;
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      ctx.fillStyle = c.gold;
+      ctx.font = "10px 'DM Mono', monospace";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2);
+      ctx.restore();
+    },
+  };
 
   _chartInstances['chart-score'] = new Chart(
     document.getElementById('chart-score'),
@@ -2668,6 +2709,7 @@ function renderScoreHist(hist, b) {
           }
         },
       },
+      plugins: [avgLinePlugin],
     }
   );
 }
@@ -2837,8 +2879,22 @@ function renderPriceHist(buckets, values, overflowCount, b) {
   }));
   const histMax = Math.max(...Object.values(bins), 1);
 
-  // ── Compute active KDE/distribution curves ───────────────────────
+  // ── Compute active KDE/distribution curves (button order) ────────
   const activeCurves = [];
+
+  if (_priceMethods.has('lognormal')) {
+    const kdeResult = lognormalPdfPoints(values);
+    if (kdeResult) {
+      const { points } = kdeResult;
+      const max = Math.max(...points.map(p => p.y));
+      const scale = histMax / (max || 1);
+      activeCurves.push({
+        label: 'Log-Normal', type: 'line',
+        data: points.map(p => ({ x: p.x, y: p.y * scale })),
+        color: c.purple,
+      });
+    }
+  }
 
   if (_priceMethods.has('gaussian')) {
     const kdeResult = gaussianKde(values, OVERFLOW_CEILING);
@@ -2868,20 +2924,6 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     }
   }
 
-  if (_priceMethods.has('lognormal')) {
-    const kdeResult = lognormalPdfPoints(values);
-    if (kdeResult) {
-      const { points } = kdeResult;
-      const max = Math.max(...points.map(p => p.y));
-      const scale = histMax / (max || 1);
-      activeCurves.push({
-        label: 'Log-Normal', type: 'line',
-        data: points.map(p => ({ x: p.x, y: p.y * scale })),
-        color: c.purple,
-      });
-    }
-  }
-
   // ── Compute x-axis range from all active curves ──────────────────
   let xFloor = 0;
   let xCeil = OVERFLOW_CEILING;
@@ -2894,7 +2936,7 @@ function renderPriceHist(buckets, values, overflowCount, b) {
   xFloor = Math.floor(Math.min(xFloor, 0) / BIN_WIDTH) * BIN_WIDTH;
   xCeil  = Math.min(Math.ceil(xCeil / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
 
-  // ── Build Chart.js datasets ──────────────────────────────────────
+  // ── Build Chart.js datasets (legend order: Histogram, Log-Normal, Gaussian KDE, Log KDE) ─
   const datasets = [
     {
       label: 'Histogram',

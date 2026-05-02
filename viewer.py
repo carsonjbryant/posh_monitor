@@ -2655,37 +2655,75 @@ function renderScoreHist(hist, b) {
   const colors = labels.map(l => parseInt(l) >= 7 ? c.gold : c.rule);
 
   document.getElementById('an-score-sub').textContent =
-    `${b.scored} scored listings · ${b.recommended} recommended`;
+    `${b.scored} scored listings`;
 
-  // ── Custom plugin: draw avg score vertical dashed line ───────────
-  const avgScore = (b.avg_score != null && b.avg_score !== '—') ? parseFloat(b.avg_score) : null;
-  const avgLinePlugin = {
-    id: 'avgScoreLine',
+  // ── Compute median from histogram ──────────────────────────────
+  const total = data.reduce((s, v) => s + v, 0);
+  let half = total / 2, median = 0;
+  for (let i = 0; i < data.length; i++) {
+    half -= data[i];
+    if (half <= 0) { median = i; break; }
+  }
+  const recommended = b.recommended ?? 0;
+  const medLinePlugin = {
+    id: 'medianLine',
     afterDraw: (chart) => {
-      if (avgScore == null) return;
       const { ctx, chartArea, scales } = chart;
-      const x = scales.x.getPixelForValue(avgScore);
+      const xMin = scales.x.getPixelForValue(RECOMMEND_THRESHOLD - 0.5);
+      const xMax = scales.x.getPixelForValue(10.5);
+      const barH = 18;
+      const barY = chartArea.top + 2;
+      // ── Thick gold horizontal line from threshold to 10 ────────
+      if (xMax > xMin) {
+        ctx.save();
+        ctx.strokeStyle = c.gold;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(xMin, barY + barH / 2);
+        ctx.lineTo(xMax, barY + barH / 2);
+        ctx.stroke();
+        // ── Recommended count label pill centered above the line ───
+        if (recommended > 0) {
+          const label = `Recommended: ${recommended}`;
+          const metrics = ctx.measureText(label);
+          const pad = 4;
+          const pillW = metrics.width + pad * 2;
+          const pillH = 14;
+          const pillX = (xMin + xMax) / 2 - pillW / 2;
+          const pillY = barY + barH / 2 - 1.5 - pillH - 2;
+          ctx.fillStyle = c.cream;
+          ctx.fillRect(pillX, pillY, pillW, pillH);
+          ctx.fillStyle = c.ink;
+          ctx.font = "10px 'DM Mono', monospace";
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2);
+        }
+        ctx.restore();
+      }
+      // ── Vertical dashed line for median ────────────────────────
+      const x = scales.x.getPixelForValue(median);
       if (x < chartArea.left || x > chartArea.right) return;
       ctx.save();
       ctx.setLineDash([4, 3]);
       ctx.strokeStyle = c.gold;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(x, chartArea.top);
+      ctx.moveTo(x, chartArea.top + barH + 2);
       ctx.lineTo(x, chartArea.bottom);
       ctx.stroke();
       ctx.setLineDash([]);
-      // Label pill inside chart area at top
-      const label = `Average: ${avgScore.toFixed(1)}`;
+      // Label pill inside chart area below the bar
+      const label = `Median: ${median}`;
       const metrics = ctx.measureText(label);
-      const pad = 4;
-      const pillW = metrics.width + pad * 2;
+      const pillPad = 4;
+      const pillW = metrics.width + pillPad * 2;
       const pillH = 14;
       const pillX = Math.max(chartArea.left + 2, Math.min(x - pillW / 2, chartArea.right - pillW - 2));
-      const pillY = chartArea.top + 2;
-      ctx.fillStyle = c.ink;
+      const pillY = chartArea.top + barH + 2;
+      ctx.fillStyle = c.cream;
       ctx.fillRect(pillX, pillY, pillW, pillH);
-      ctx.fillStyle = c.gold;
+      ctx.fillStyle = c.ink;
       ctx.font = "10px 'DM Mono', monospace";
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -2709,7 +2747,7 @@ function renderScoreHist(hist, b) {
           }
         },
       },
-      plugins: [avgLinePlugin],
+      plugins: [medLinePlugin],
     }
   );
 }
@@ -2865,7 +2903,7 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     `$${b.min_price ?? '—'} – $${b.max_price ?? '—'} · avg $${b.avg_price ?? '—'}`;
 
   // ── $20-binned histogram ─────────────────────────────────────────
-  const BIN_WIDTH = 20;
+  const BIN_WIDTH = 10;
   const OVERFLOW_CEILING = 250;
   const bins = {};
   for (const v of values) {
@@ -2873,10 +2911,6 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     const binStart = Math.floor(v / BIN_WIDTH) * BIN_WIDTH;
     bins[binStart] = (bins[binStart] || 0) + 1;
   }
-  const histData = Object.entries(bins).map(([lo, count]) => ({
-    x: parseInt(lo) + BIN_WIDTH / 2,  // midpoint
-    y: count,
-  }));
   const histMax = Math.max(...Object.values(bins), 1);
 
   // ── Compute active KDE/distribution curves (button order) ────────
@@ -2924,43 +2958,54 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     }
   }
 
-  // ── Compute x-axis range from all active curves ──────────────────
-  let xFloor = 0;
+  // ── Compute x-axis ceiling from all active curves ────────────────
   let xCeil = OVERFLOW_CEILING;
   for (const curve of activeCurves) {
-    const min = curve.data[0]?.x ?? 0;
     const max = curve.data[curve.data.length - 1]?.x ?? OVERFLOW_CEILING;
-    xFloor = Math.min(xFloor, min);
     xCeil = Math.max(xCeil, max);
   }
-  xFloor = Math.floor(Math.min(xFloor, 0) / BIN_WIDTH) * BIN_WIDTH;
   xCeil  = Math.min(Math.ceil(xCeil / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
 
   // ── Build Chart.js datasets (legend order: Histogram, Log-Normal, Gaussian KDE, Log KDE) ─
+  // Histogram data stored for custom rectangle drawing
+  const histEntries = Object.entries(bins).map(([lo, count]) => ({ lo: parseInt(lo), count }));
   const datasets = [
     {
       label: 'Histogram',
-      data: histData,
-      backgroundColor: c.sage + '33',
+      data: [],
+      backgroundColor: 'transparent',
       borderWidth: 0,
-      barPercentage: 1.0,
-      categoryPercentage: 0.85,
-      xAxisID: 'x',
-      yAxisID: 'y',
     },
     ...activeCurves.map(curve => ({
       label: curve.label, type: curve.type,
-      data: curve.data,
+      data: curve.data[0]?.x > 0 ? [{ x: 0, y: 0 }, ...curve.data] : curve.data,
       borderColor: curve.color,
       backgroundColor: curve.color + '18',
       borderWidth: 2,
       pointRadius: 0,
-      fill: false,
+      fill: true,
       tension: 0.4,
       xAxisID: 'x',
       yAxisID: 'y',
     })),
   ];
+
+  // ── Custom plugin: draw histogram bars with edges at clean bin boundaries ─
+  const histBarPlugin = {
+    id: 'histBars',
+    afterDatasetsDraw: (chart) => {
+      const { ctx, chartArea, scales } = chart;
+      const yTop = chartArea.top;
+      const yBot = chartArea.bottom;
+      for (const { lo, count } of histEntries) {
+        const x0 = scales.x.getPixelForValue(lo);
+        const x1 = scales.x.getPixelForValue(lo + BIN_WIDTH);
+        const barH = (count / histMax) * (yBot - yTop);
+        ctx.fillStyle = c.sage + '33';
+        ctx.fillRect(x0, yBot - barH, x1 - x0, barH);
+      }
+    },
+  };
 
   _chartInstances['chart-price'] = new Chart(
     document.getElementById('chart-price'),
@@ -2995,14 +3040,16 @@ function renderPriceHist(buckets, values, overflowCount, b) {
         scales: {
           x: {
             type: 'linear',
-            min: xFloor, max: xCeil,
-            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: BIN_WIDTH, callback: v => '$' + v },
+            offset: false,
+            min: 0, max: xCeil,
+            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: BIN_WIDTH, callback: v => '$' + v, maxRotation: 90, minRotation: 90 },
+            grid: { color: c.rule + '44', offset: false },
             title: { display: true, text: 'Price ($)', color: c.ghost, font: { size: 10 } },
           },
           y: { ..._baseOpts(c).scales.y, title: { display: true, text: 'Count', color: c.ghost, font: { size: 10 } } },
         },
       },
-      plugins: [_markerPlugin(OVERFLOW_CEILING, c.accent + '88', overflowCount)],
+      plugins: [_markerPlugin(OVERFLOW_CEILING, c.accent + '88', overflowCount), histBarPlugin],
     }
   );
 }

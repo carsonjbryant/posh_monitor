@@ -213,6 +213,8 @@ def api_analytics():
              ORDER BY bucket
         """).fetchall()
         score_hist = {str(r["bucket"]): r["cnt"] for r in score_rows}
+        score_values = [r["score"] for r in conn.execute(
+            "SELECT score FROM listings WHERE score IS NOT NULL").fetchall()]
 
         # ── Price histogram (variable-width buckets) ────────────────────────
         price_rows = conn.execute("""
@@ -283,6 +285,7 @@ def api_analytics():
         "score_hist":   score_hist,
         "price_buckets": price_buckets,
         "price_values":  prices,
+        "score_values":  score_values,
         "overflow_count": overflow_count,
         "cumulative":   cumulative,
         "runs":         runs,
@@ -2568,7 +2571,7 @@ async function loadAnalytics() {
   const r    = await fetch('/api/analytics');
   const data = await r.json();
   renderSummary(data.breakdown);
-  renderScoreHist(data.score_hist, data.breakdown);
+  renderScoreHist(data.score_hist, data.breakdown, data.score_values);
   renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown);
   renderGrowth(data.cumulative);
   renderRuns(data.runs);
@@ -2647,7 +2650,7 @@ function renderSummary(b) {
 }
 
 // ── Score histogram ───────────────────────────────────────────────
-function renderScoreHist(hist, b) {
+function renderScoreHist(hist, b, scoreValues) {
   _destroyChart('chart-score');
   const c      = _chartDefaults();
   const labels = ['0','1','2','3','4','5','6','7','8','9','10'];
@@ -2657,13 +2660,10 @@ function renderScoreHist(hist, b) {
   document.getElementById('an-score-sub').textContent =
     `${b.scored} scored listings`;
 
-  // ── Compute median from histogram ──────────────────────────────
-  const total = data.reduce((s, v) => s + v, 0);
-  let half = total / 2, median = 0;
-  for (let i = 0; i < data.length; i++) {
-    half -= data[i];
-    if (half <= 0) { median = i; break; }
-  }
+  // ── Compute true median from raw scores ────────────────────────
+  const sorted = (scoreValues ?? []).slice().sort((a, b) => a - b);
+  const n = sorted.length;
+  let median = n > 0 ? sorted[Math.floor(n / 2)] : 0;
   const recommended = b.recommended ?? 0;
   const medLinePlugin = {
     id: 'medianLine',
@@ -2835,18 +2835,20 @@ function _methodColor(m) {
 function _initPriceToggles() {
   const bar = document.getElementById('an-price-toggles');
   if (!bar) return;
-  bar.querySelectorAll('.an-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const method = btn.dataset.method;
-      if (_priceMethods.has(method)) {
-        _priceMethods.delete(method);
-        btn.classList.remove(`active-${_methodColor(method)}`);
-      } else {
-        _priceMethods.add(method);
-        btn.classList.add(`active-${_methodColor(method)}`);
-      }
-      renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
-    });
+  if (bar.dataset._bound) return;
+  bar.dataset._bound = '1';
+  bar.addEventListener('click', (e) => {
+    const btn = e.target.closest('.an-btn');
+    if (!btn) return;
+    const method = btn.dataset.method;
+    if (_priceMethods.has(method)) {
+      _priceMethods.delete(method);
+      btn.classList.remove(`active-${_methodColor(method)}`);
+    } else {
+      _priceMethods.add(method);
+      btn.classList.add(`active-${_methodColor(method)}`);
+    }
+    renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
   });
 }
 

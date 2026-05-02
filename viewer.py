@@ -213,6 +213,8 @@ def api_analytics():
              ORDER BY bucket
         """).fetchall()
         score_hist = {str(r["bucket"]): r["cnt"] for r in score_rows}
+        score_values = [r["score"] for r in conn.execute(
+            "SELECT score FROM listings WHERE score IS NOT NULL").fetchall()]
 
         # ── Price histogram (variable-width buckets) ────────────────────────
         price_rows = conn.execute("""
@@ -283,6 +285,7 @@ def api_analytics():
         "score_hist":   score_hist,
         "price_buckets": price_buckets,
         "price_values":  prices,
+        "score_values":  score_values,
         "overflow_count": overflow_count,
         "cumulative":   cumulative,
         "runs":         runs,
@@ -599,6 +602,8 @@ HTML_TEMPLATE = r"""
     --gold:      #c9962a;
     --sage:      #4a6741;
     --ghost:     #8a7a68;
+    --teal:      #1a8a8a;
+    --purple:    #7b4ab5;
     --card-bg:   #faf7f2;
     --shadow:    0 2px 12px rgba(26,16,8,0.10);
     --shadow-lg: 0 8px 32px rgba(26,16,8,0.16);
@@ -1559,6 +1564,30 @@ HTML_TEMPLATE = r"""
     line-height: 1.5;
   }
 
+  /* ── Price chart method toggles ── */
+  .an-price-toggle {
+    display: flex; gap: 0.3rem; align-items: center;
+    margin-bottom: 0.6rem;
+  }
+  .an-price-toggle .an-btn {
+    background: transparent;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.2rem 0.6rem;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.58rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ghost);
+    cursor: pointer;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+  .an-price-toggle .an-btn:hover { border-color: var(--ink); color: var(--ink); }
+  .an-price-toggle .an-btn.active-gaussian { background: var(--gold); color: #fff; border-color: var(--gold); }
+  .an-price-toggle .an-btn.active-logkde   { background: var(--teal); color: #fff; border-color: var(--teal); }
+  .an-price-toggle .an-btn.active-lognormal { background: var(--purple); color: #fff; border-color: var(--purple); }
+
   /* ── Toast notifications ── */
   #toast-container {
     position: fixed;
@@ -1628,15 +1657,15 @@ HTML_TEMPLATE = r"""
           <div class="stat__num" id="s-total">—</div>
           <div class="stat__label">Total</div>
         </div>
-        <div class="stat stat--accent">
-          <div class="stat__num" id="s-today">—</div>
-          <div class="stat__label">Today</div>
-        </div>
         <div class="stat stat--gold">
           <div class="stat__num" id="s-interest">—</div>
           <div class="stat__label">Saved</div>
         </div>
         <div class="stat stat--sage">
+          <div class="stat__num" id="s-today">—</div>
+          <div class="stat__label">Today</div>
+        </div>
+        <div class="stat stat--accent">
           <div class="stat__num" id="s-unrev">—</div>
           <div class="stat__label">Unseen</div>
         </div>
@@ -2520,7 +2549,11 @@ function _resetRecommendBtn() {
 // Analytics
 // ══════════════════════════════════════════════════════════════════
 let _analyticsOpen   = false;
-let _chartInstances  = {};   // keyed by canvas id — destroyed on reload
+let _chartInstances       = {};   // keyed by canvas id — destroyed on reload
+let _lastPriceBuckets     = null;
+let _lastPriceValues      = null;
+let _lastOverflowCount    = 0;
+let _lastBreakdown        = null;
 
 function toggleAnalytics() {
   _analyticsOpen = !_analyticsOpen;
@@ -2538,10 +2571,11 @@ async function loadAnalytics() {
   const r    = await fetch('/api/analytics');
   const data = await r.json();
   renderSummary(data.breakdown);
-  renderScoreHist(data.score_hist, data.breakdown);
+  renderScoreHist(data.score_hist, data.breakdown, data.score_values);
   renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown);
   renderGrowth(data.cumulative);
   renderRuns(data.runs);
+  _initPriceToggles();
 }
 
 // ── Chart.js shared defaults ───────────────────────────────────────
@@ -2552,6 +2586,8 @@ function _chartDefaults() {
     ghost:  style.getPropertyValue('--ghost').trim()  || '#8a7a68',
     rule:   style.getPropertyValue('--rule').trim()   || '#c8b89a',
     gold:   style.getPropertyValue('--gold').trim()   || '#c9962a',
+    teal:   style.getPropertyValue('--teal').trim()   || '#1a8a8a',
+    purple: style.getPropertyValue('--purple').trim() || '#7b4ab5',
     accent: style.getPropertyValue('--accent').trim() || '#b5341a',
     sage:   style.getPropertyValue('--sage').trim()   || '#4a6741',
     cream:  style.getPropertyValue('--cream').trim()  || '#ede7d8',
@@ -2594,20 +2630,17 @@ function _baseOpts(c) {
 
 // ── Summary stat row ──────────────────────────────────────────────
 function renderSummary(b) {
-  const fmt  = (v) => v == null ? '—' : v;
-  const fmtP = (v) => v == null ? '—' : `$${Number(v).toFixed(0)}`;
+  const fmt = (v) => v == null ? '—' : v;
+  const reviewed = b.reviewed ?? 0;
+  const saved = b.saved ?? 0;
+  const downvoted = b.downvoted ?? 0;
+  const total = b.total ?? 0;
+  const pct = (n) => total > 0 ? ((n / total) * 100).toFixed(1) : '0.0';
   const items = [
-    { num: fmt(b.total),       label: 'Total',       cls: '' },
-    { num: fmt(b.saved),       label: 'Saved',       cls: 'an-stat--gold' },
-    { num: fmt(b.recommended), label: 'Rec. (7+)',   cls: 'an-stat--gold' },
-    { num: fmt(b.nwt),         label: 'NWT',         cls: 'an-stat--accent' },
-    { num: fmt(b.reviewed),    label: 'Reviewed',    cls: '' },
-    { num: fmt(b.downvoted),   label: 'Downvoted',   cls: 'an-stat--accent' },
-    { num: fmt(b.scored),      label: 'Scored',      cls: '' },
-    { num: fmt(b.avg_score),   label: 'Avg Score',   cls: 'an-stat--sage' },
-    { num: fmtP(b.avg_price),  label: 'Avg Price',   cls: '' },
-    { num: fmtP(b.min_price),  label: 'Min Price',   cls: '' },
-    { num: fmtP(b.max_price),  label: 'Max Price',   cls: '' },
+    { num: `${reviewed} / ${total}`,   label: `${pct(reviewed)}% reviewed`,   cls: '' },
+    { num: `${saved} / ${total}`,      label: `${pct(saved)}% saved`,         cls: 'an-stat--gold' },
+    { num: `${downvoted} / ${total}`,  label: `${pct(downvoted)}% downvoted`, cls: 'an-stat--accent' },
+    { num: fmt(b.nwt),                 label: 'NWT',                         cls: 'an-stat--accent' },
   ];
   document.getElementById('an-summary').innerHTML = items.map(i => `
     <div class="an-stat ${i.cls}">
@@ -2617,7 +2650,7 @@ function renderSummary(b) {
 }
 
 // ── Score histogram ───────────────────────────────────────────────
-function renderScoreHist(hist, b) {
+function renderScoreHist(hist, b, scoreValues) {
   _destroyChart('chart-score');
   const c      = _chartDefaults();
   const labels = ['0','1','2','3','4','5','6','7','8','9','10'];
@@ -2625,7 +2658,79 @@ function renderScoreHist(hist, b) {
   const colors = labels.map(l => parseInt(l) >= 7 ? c.gold : c.rule);
 
   document.getElementById('an-score-sub').textContent =
-    `${b.scored} scored listings · avg ${b.avg_score ?? '—'}/10`;
+    `${b.scored} scored listings`;
+
+  // ── Compute true median from raw scores ────────────────────────
+  const sorted = (scoreValues ?? []).slice().sort((a, b) => a - b);
+  const n = sorted.length;
+  let median = n > 0 ? sorted[Math.floor(n / 2)] : 0;
+  const recommended = b.recommended ?? 0;
+  const medLinePlugin = {
+    id: 'medianLine',
+    afterDraw: (chart) => {
+      const { ctx, chartArea, scales } = chart;
+      const xMin = scales.x.getPixelForValue(RECOMMEND_THRESHOLD - 0.5);
+      const xMax = scales.x.getPixelForValue(10.5);
+      const barH = 18;
+      const barY = chartArea.top + 2;
+      // ── Thick gold horizontal line from threshold to 10 ────────
+      if (xMax > xMin) {
+        ctx.save();
+        ctx.strokeStyle = c.gold;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(xMin, barY + barH / 2);
+        ctx.lineTo(xMax, barY + barH / 2);
+        ctx.stroke();
+        // ── Recommended count label pill centered above the line ───
+        if (recommended > 0) {
+          const label = `Recommended: ${recommended}`;
+          const metrics = ctx.measureText(label);
+          const pad = 4;
+          const pillW = metrics.width + pad * 2;
+          const pillH = 14;
+          const pillX = (xMin + xMax) / 2 - pillW / 2;
+          const pillY = barY + barH / 2 - 1.5 - pillH - 2;
+          ctx.fillStyle = c.cream;
+          ctx.fillRect(pillX, pillY, pillW, pillH);
+          ctx.fillStyle = c.ink;
+          ctx.font = "10px 'DM Mono', monospace";
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2);
+        }
+        ctx.restore();
+      }
+      // ── Vertical dashed line for median ────────────────────────
+      const x = scales.x.getPixelForValue(median);
+      if (x < chartArea.left || x > chartArea.right) return;
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = c.gold;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, chartArea.top + barH + 2);
+      ctx.lineTo(x, chartArea.bottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Label pill inside chart area below the bar
+      const label = `Median: ${median}`;
+      const metrics = ctx.measureText(label);
+      const pillPad = 4;
+      const pillW = metrics.width + pillPad * 2;
+      const pillH = 14;
+      const pillX = Math.max(chartArea.left + 2, Math.min(x - pillW / 2, chartArea.right - pillW - 2));
+      const pillY = chartArea.top + barH + 2;
+      ctx.fillStyle = c.cream;
+      ctx.fillRect(pillX, pillY, pillW, pillH);
+      ctx.fillStyle = c.ink;
+      ctx.font = "10px 'DM Mono', monospace";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, pillX + pillW / 2, pillY + pillH / 2);
+      ctx.restore();
+    },
+  };
 
   _chartInstances['chart-score'] = new Chart(
     document.getElementById('chart-score'),
@@ -2642,6 +2747,7 @@ function renderScoreHist(hist, b) {
           }
         },
       },
+      plugins: [medLinePlugin],
     }
   );
 }
@@ -2719,75 +2825,216 @@ function _markerPlugin(ceiling, color, overflowCount) {
   };
 }
 
+// ── Price chart method toggles ───────────────────────────────────────
+let _priceMethods = new Set(['lognormal']);
+
+function _methodColor(m) {
+  return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : 'lognormal';
+}
+
+function _initPriceToggles() {
+  const bar = document.getElementById('an-price-toggles');
+  if (!bar) return;
+  if (bar.dataset._bound) return;
+  bar.dataset._bound = '1';
+  bar.addEventListener('click', (e) => {
+    const btn = e.target.closest('.an-btn');
+    if (!btn) return;
+    const method = btn.dataset.method;
+    if (_priceMethods.has(method)) {
+      _priceMethods.delete(method);
+      btn.classList.remove(`active-${_methodColor(method)}`);
+    } else {
+      _priceMethods.add(method);
+      btn.classList.add(`active-${_methodColor(method)}`);
+    }
+    renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
+  });
+}
+
+// ── Log-transformed KDE ────────────────────────────────────────────
+function logKdePoints(values, ceiling, bandwidth, nPoints = 200) {
+  const positive = values.filter(v => v > 0);
+  const n = positive.length;
+  if (n === 0) return null;
+  const logVals = positive.map(v => Math.log(v));
+  const logKde = gaussianKde(logVals, null, bandwidth, nPoints);
+  if (!logKde) return null;
+  const { points } = logKde;
+  const pointsOut = points.map(p => ({ x: Math.exp(p.x), y: p.y }));
+  const valid = pointsOut.filter(p => p.x < (ceiling || 250));
+  if (valid.length === 0) return null;
+  return { points: valid, xMin: valid[0].x, xMax: valid[valid.length - 1].x };
+}
+
+// ── Log-normal parametric PDF ──────────────────────────────────────
+function lognormalPdfPoints(values, nPoints = 200) {
+  const positive = values.filter(v => v > 0);
+  const n = positive.length;
+  if (n < 2) return null;
+  const logVals = positive.map(v => Math.log(v));
+  const mu = logVals.reduce((s, v) => s + v, 0) / n;
+  const sigma = Math.sqrt(logVals.reduce((s, v) => s + (v - mu) ** 2, 0) / (n - 1)) || 1;
+  const xMin = Math.max(0.01, Math.exp(mu - 3 * sigma));
+  const xMax = Math.min(250, Math.exp(mu + 3 * sigma));
+  const step = (xMax - xMin) / (nPoints - 1);
+  const sqrt2PI = Math.sqrt(2 * Math.PI);
+  const points = [];
+  for (let i = 0; i < nPoints; i++) {
+    const x = xMin + i * step;
+    if (x <= 0) continue;
+    const z = (Math.log(x) - mu) / sigma;
+    const density = Math.exp(-0.5 * z * z) / (x * sigma * sqrt2PI);
+    points.push({ x, y: density });
+  }
+  return { points, xMin: points[0]?.x ?? xMin, xMax };
+}
+
 function renderPriceHist(buckets, values, overflowCount, b) {
   _destroyChart('chart-price');
+
+  // Store for toggle re-render
+  _lastPriceBuckets = buckets;
+  _lastPriceValues  = values;
+  _lastOverflowCount = overflowCount;
+  _lastBreakdown    = b;
+
   const c = _chartDefaults();
 
   document.getElementById('an-price-sub').textContent =
     `$${b.min_price ?? '—'} – $${b.max_price ?? '—'} · avg $${b.avg_price ?? '—'}`;
 
-  // ── Floating bars: [lo, hi] range → count ────────────────────────
+  // ── $20-binned histogram ─────────────────────────────────────────
+  const BIN_WIDTH = 10;
   const OVERFLOW_CEILING = 250;
-  const histData = buckets.map(bkt => {
-    const m = bkt.label.match(/\$(\d+)[^\d]+\$?(\d+)/);
-    const lo = m ? parseInt(m[1]) : bkt.mid - 5;
-    const hi = m ? parseInt(m[2]) : bkt.mid + 5;
-    return { x: [lo, hi], y: bkt.count };
-  });
+  const bins = {};
+  for (const v of values) {
+    if (v >= OVERFLOW_CEILING) continue;
+    const binStart = Math.floor(v / BIN_WIDTH) * BIN_WIDTH;
+    bins[binStart] = (bins[binStart] || 0) + 1;
+  }
+  const histMax = Math.max(...Object.values(bins), 1);
 
-  // ── KDE smooth line with boundary reflection ─────────────────────
-  const kdeResult = gaussianKde(values, OVERFLOW_CEILING);
-  if (!kdeResult) return;
-  const { points: kdePoints, xMin, xMax } = kdeResult;
-  const kdeMax = Math.max(...kdePoints.map(p => p.y));
-  const histMax = Math.max(...buckets.map(b => b.count), 1);
-  const scale = histMax / (kdeMax || 1);
-  const kdeDataset = kdePoints.map(p => ({ x: p.x, y: p.y * scale }));
+  // ── Compute active KDE/distribution curves (button order) ────────
+  const activeCurves = [];
+
+  if (_priceMethods.has('lognormal')) {
+    const kdeResult = lognormalPdfPoints(values);
+    if (kdeResult) {
+      const { points } = kdeResult;
+      const max = Math.max(...points.map(p => p.y));
+      const scale = histMax / (max || 1);
+      activeCurves.push({
+        label: 'Log-Normal', type: 'line',
+        data: points.map(p => ({ x: p.x, y: p.y * scale })),
+        color: c.purple,
+      });
+    }
+  }
+
+  if (_priceMethods.has('gaussian')) {
+    const kdeResult = gaussianKde(values, OVERFLOW_CEILING);
+    if (kdeResult) {
+      const { points } = kdeResult;
+      const max = Math.max(...points.map(p => p.y));
+      const scale = histMax / (max || 1);
+      activeCurves.push({
+        label: 'Gaussian KDE', type: 'line',
+        data: points.map(p => ({ x: p.x, y: p.y * scale })),
+        color: c.gold,
+      });
+    }
+  }
+
+  if (_priceMethods.has('logKde')) {
+    const kdeResult = logKdePoints(values, OVERFLOW_CEILING);
+    if (kdeResult) {
+      const { points } = kdeResult;
+      const max = Math.max(...points.map(p => p.y));
+      const scale = histMax / (max || 1);
+      activeCurves.push({
+        label: 'Log KDE', type: 'line',
+        data: points.map(p => ({ x: p.x, y: p.y * scale })),
+        color: c.teal,
+      });
+    }
+  }
+
+  // ── Compute x-axis ceiling from all active curves ────────────────
+  let xCeil = OVERFLOW_CEILING;
+  for (const curve of activeCurves) {
+    const max = curve.data[curve.data.length - 1]?.x ?? OVERFLOW_CEILING;
+    xCeil = Math.max(xCeil, max);
+  }
+  xCeil  = Math.min(Math.ceil(xCeil / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
+
+  // ── Build Chart.js datasets (legend order: Histogram, Log-Normal, Gaussian KDE, Log KDE) ─
+  // Histogram data stored for custom rectangle drawing
+  const histEntries = Object.entries(bins).map(([lo, count]) => ({ lo: parseInt(lo), count }));
+  const datasets = [
+    {
+      label: 'Histogram',
+      data: [],
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+    },
+    ...activeCurves.map(curve => ({
+      label: curve.label, type: curve.type,
+      data: curve.data[0]?.x > 0 ? [{ x: 0, y: 0 }, ...curve.data] : curve.data,
+      borderColor: curve.color,
+      backgroundColor: curve.color + '18',
+      borderWidth: 2,
+      pointRadius: 0,
+      fill: true,
+      tension: 0.4,
+      xAxisID: 'x',
+      yAxisID: 'y',
+    })),
+  ];
+
+  // ── Custom plugin: draw histogram bars with edges at clean bin boundaries ─
+  const histBarPlugin = {
+    id: 'histBars',
+    afterDatasetsDraw: (chart) => {
+      const { ctx, chartArea, scales } = chart;
+      const yTop = chartArea.top;
+      const yBot = chartArea.bottom;
+      for (const { lo, count } of histEntries) {
+        const x0 = scales.x.getPixelForValue(lo);
+        const x1 = scales.x.getPixelForValue(lo + BIN_WIDTH);
+        const barH = (count / histMax) * (yBot - yTop);
+        ctx.fillStyle = c.sage + '33';
+        ctx.fillRect(x0, yBot - barH, x1 - x0, barH);
+      }
+    },
+  };
 
   _chartInstances['chart-price'] = new Chart(
     document.getElementById('chart-price'),
     {
       type: 'bar',
-      data: {
-        datasets: [
-          {
-            label: 'Histogram',
-            data: histData,
-            backgroundColor: c.sage + '33',
-            borderWidth: 0,
-            barPercentage: 1.0,
-            categoryPercentage: 1.0,
-            xAxisID: 'x',
-            yAxisID: 'y',
-          },
-          {
-            label: 'Density',
-            type: 'line',
-            data: kdeDataset,
-            borderColor: c.gold,
-            backgroundColor: c.gold + '18',
-            borderWidth: 2,
-            pointRadius: 0,
-            fill: true,
-            tension: 0.4,
-            xAxisID: 'x',
-            yAxisID: 'y',
-          },
-        ],
-      },
+      data: { datasets },
       options: {
         ..._baseOpts(c),
-        plugins: { ..._baseOpts(c).plugins,
+        plugins: {
+          ..._baseOpts(c).plugins,
+          legend: {
+            display: activeCurves.length > 0,
+            labels: {
+              color: c.ghost, font: { family: "'DM Mono', monospace", size: 9 },
+              boxWidth: 12, boxHeight: 2, padding: 8,
+            }
+          },
           tooltip: {
             ..._baseOpts(c).plugins.tooltip,
             mode: 'index',
             callbacks: {
               title: () => '',
               label: ctx => {
-                if (ctx.dataset.label === 'Density')
-                  return ` KDE: $${ctx.raw.x.toFixed(0)}`;
-                const bkt = buckets[ctx.dataIndex];
-                return ` ${ctx.raw.y} listings  (${bkt?.label ?? ''})`;
+                if (ctx.dataset.type === 'line')
+                  return ` ${ctx.dataset.label}: $${ctx.raw.x.toFixed(0)}`;
+                const lo = Math.floor(ctx.raw.x / BIN_WIDTH) * BIN_WIDTH;
+                return ` ${ctx.raw.y}  $${lo}–$${lo + BIN_WIDTH}`;
               }
             }
           }
@@ -2795,15 +3042,16 @@ function renderPriceHist(buckets, values, overflowCount, b) {
         scales: {
           x: {
             type: 'linear',
-            min: xMin,
-            max: Math.min(xMax, OVERFLOW_CEILING),
-            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: 20, callback: v => '$' + v },
+            offset: false,
+            min: 0, max: xCeil,
+            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: BIN_WIDTH, callback: v => '$' + v, maxRotation: 90, minRotation: 90 },
+            grid: { color: c.rule + '44', offset: false },
             title: { display: true, text: 'Price ($)', color: c.ghost, font: { size: 10 } },
           },
           y: { ..._baseOpts(c).scales.y, title: { display: true, text: 'Count', color: c.ghost, font: { size: 10 } } },
         },
       },
-      plugins: [_markerPlugin(OVERFLOW_CEILING, c.accent + '88', overflowCount)],
+      plugins: [_markerPlugin(OVERFLOW_CEILING, c.accent + '88', overflowCount), histBarPlugin],
     }
   );
 }
@@ -2889,9 +3137,9 @@ function renderRuns(runs) {
       data: {
         labels,
         datasets: [
-          { label: 'New', data: newData, backgroundColor: colors, borderRadius: 2 },
           { label: 'Total scraped', data: totData,
             backgroundColor: c.rule + '55', borderRadius: 2 },
+          { label: 'New', data: newData, backgroundColor: colors, borderRadius: 2, yAxisID: 'y1' },
         ],
       },
       options: {
@@ -2910,10 +3158,32 @@ function renderRuns(runs) {
             }
           },
         },
-        scales: { ..._baseOpts(c).scales,
+        scales: {
+          ..._baseOpts(c).scales,
           x: { ..._baseOpts(c).scales.x,
             ticks: { ..._baseOpts(c).scales.x.ticks, maxTicksLimit: 12 }
-          }
+          },
+          y: {
+            ..._baseOpts(c).scales.y,
+            title: { display: true, text: 'Total scraped', color: c.ghost, font: { family: "'DM Mono', monospace", size: 10 } },
+            position: 'left',
+            beginAtZero: true,
+            suggestedMax: Math.max(...totData) * 1.15 || 100,
+            ticks: { ..._baseOpts(c).scales.y.ticks,
+              callback: v => Number(v).toLocaleString()
+            },
+          },
+          y1: {
+            ..._baseOpts(c).scales.y,
+            title: { display: true, text: 'New', color: c.sage, font: { family: "'DM Mono', monospace", size: 10 } },
+            position: 'right',
+            grid: { display: false },
+            beginAtZero: true,
+            suggestedMax: Math.max(...newData) * 1.5 || 20,
+            ticks: { ..._baseOpts(c).scales.y.ticks,
+              callback: v => Number(v).toFixed(0)
+            },
+          },
         },
       },
     }
@@ -2969,6 +3239,11 @@ function esc(str) {
     </div>
     <div class="an-card an-card--half">
       <div class="an-card__label">Price Distribution</div>
+      <div class="an-price-toggle" id="an-price-toggles">
+        <button class="an-btn active-lognormal" data-method="lognormal">Log-Normal</button>
+        <button class="an-btn" data-method="gaussian">Gaussian KDE</button>
+        <button class="an-btn" data-method="logKde">Log KDE</button>
+      </div>
       <div class="an-card__sub" id="an-price-sub"></div>
       <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>
     </div>
@@ -2983,7 +3258,7 @@ function esc(str) {
     </div>
     <div class="an-card an-card--half">
       <div class="an-card__label">Scrape Run History</div>
-      <div class="an-card__sub">New listings per run (last 60)</div>
+      <div class="an-card__sub">New &amp; total scraped per run (last 60)</div>
       <div class="an-chart-wrap"><canvas id="chart-runs"></canvas></div>
     </div>
   </div>

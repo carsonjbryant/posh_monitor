@@ -76,14 +76,14 @@ def bayesian_blocks(t):
     # Start with first data cell; add one cell at each iteration
     #-----------------------------------------------------------------
     for K in range(N):
-        width = [block_length[i] - block_length[K + 1] for i in range(K + 1)]
-        count_vec = [sum(nn_vec[i:min(K + 1, N)]) for i in range(K + 1)][::-1]
+        width = [max(block_length[i] - block_length[K + 1], 1e-10) for i in range(K + 1)]
+        count_vec = [sum(nn_vec[i:K + 1]) for i in range(K + 1)]
         count_vec = [max(c, 1e-10) for c in count_vec]  # avoid log(0)
 
         fit_vec = [c * (math.log(c) - math.log(w)) for c, w in zip(count_vec, width)]
         for i in range(1, len(fit_vec)):
             fit_vec[i] += best[i - 1]
-        fit_vec -= [4.0] * len(fit_vec)
+        fit_vec = [f - 4.0 for f in fit_vec]
 
         i_max = max(range(len(fit_vec)), key=lambda i: fit_vec[i])
         last[K] = i_max
@@ -316,7 +316,8 @@ def api_analytics():
                 bayes_bins = []
                 for i in range(len(edges) - 1):
                     lo, hi = edges[i], edges[i + 1]
-                    count = sum(1 for p in prices if lo <= p < hi)
+                    is_last = (i == len(edges) - 2)
+                    count = sum(1 for p in prices if lo <= p < hi or (is_last and p == hi))
                     if count > 0:
                         bayes_bins.append({"lo": round(lo, 2), "hi": round(hi, 2), "count": count})
 
@@ -1657,7 +1658,7 @@ HTML_TEMPLATE = r"""
     font-family: 'DM Mono', monospace;
     font-size: 0.58rem;
     letter-spacing: 0.08em;
-    text-transform: uppercase;
+    text-transform: none;
     color: var(--ghost);
     cursor: pointer;
     transition: all 0.15s;
@@ -1667,7 +1668,85 @@ HTML_TEMPLATE = r"""
   .an-price-toggle .an-btn.active-gaussian { background: var(--gold); color: #fff; border-color: var(--gold); }
   .an-price-toggle .an-btn.active-logkde   { background: var(--teal); color: #fff; border-color: var(--teal); }
   .an-price-toggle .an-btn.active-lognormal { background: var(--purple); color: #fff; border-color: var(--purple); }
-  .an-price-toggle .an-btn.active-bayes     { background: var(--gold); color: #fff; border-color: var(--gold); }
+
+  /* ── Adaptive bins pill toggle ── */
+  .an-bin-toggle-wrap {
+    display: flex; align-items: center; gap: 0.5rem;
+    margin-left: auto;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.58rem;
+    letter-spacing: 0.06em;
+    text-transform: none;
+    color: var(--ghost);
+    white-space: nowrap;
+    user-select: none;
+  }
+  .an-bin-toggle-wrap > span {
+    color: var(--ghost);
+  }
+  .an-bin-toggle {
+    position: relative;
+    height: 22px;
+    display: flex;
+    align-items: center;
+  }
+  .an-bin-toggle input[type="checkbox"] {
+    position: absolute;
+    left: 0; top: 0;
+    z-index: 10;
+    width: 100%; height: 100%;
+    cursor: pointer;
+    opacity: 0;
+    margin: 0;
+  }
+  .an-bin-toggle label {
+    position: relative;
+    display: flex;
+    height: 100%;
+    align-items: center;
+    pointer-events: none;
+  }
+  /* The pill track */
+  .an-bin-toggle label:before {
+    content: '';
+    background: var(--rule);
+    height: 22px;
+    width: 116px;
+    display: inline-block;
+    border-radius: 3px;
+    box-sizing: border-box;
+    transition: background 0.18s ease-in;
+  }
+  /* The sliding thumb with text */
+  .an-bin-toggle label:after {
+    content: 'Fixed';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 54px;
+    height: 16px;
+    z-index: 2;
+    display: grid;
+    place-content: center;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.56rem;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: none;
+    color: #fff;
+    background: var(--ghost);
+    border-radius: 2px;
+    box-sizing: border-box;
+    transition: transform 0.22s ease-in-out, background 0.18s ease-in-out;
+  }
+  .an-bin-toggle input[type="checkbox"]:checked + label:before {
+    background: color-mix(in srgb, var(--purple) 18%, var(--cream));
+  }
+  .an-bin-toggle input[type="checkbox"]:checked + label:after {
+    content: 'Adaptive';
+    background: var(--purple);
+    transform: translateX(59px);
+  }
 
   /* ── Toast notifications ── */
   #toast-container {
@@ -2630,6 +2709,7 @@ function _resetRecommendBtn() {
 // Analytics
 // ══════════════════════════════════════════════════════════════════
 let _analyticsOpen   = false;
+let _togglesInitialized = false;
 let _chartInstances       = {};   // keyed by canvas id — destroyed on reload
 let _lastPriceBuckets     = null;
 let _lastPriceValues      = null;
@@ -2645,19 +2725,24 @@ function toggleAnalytics() {
   if (_analyticsOpen) {
     if (isFocusMode) toggleMode();   // return to grid first
     loadAnalytics();
+    if (!_togglesInitialized) {
+      _initPriceToggles();
+      _togglesInitialized = true;
+    }
   }
 }
 
 async function loadAnalytics() {
-  const url = _useBayesBlocks ? '/api/analytics?bayes=1' : '/api/analytics';
-  const r    = await fetch(url);
+  // Always fetch bayes=1 so adaptive bins are pre-cached — toggle never needs a re-fetch
+  const r    = await fetch('/api/analytics?bayes=1');
   const data = await r.json();
+  _lastBayesBins = data.bayes_bins ?? null;   // cache once; never wiped by re-renders
   renderSummary(data.breakdown);
   renderScoreHist(data.score_hist, data.breakdown);
-  renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown, data.bayes_bins);
+  renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown,
+                  _useBayesBlocks ? _lastBayesBins : null);
   renderGrowth(data.cumulative);
   renderRuns(data.runs);
-  _initPriceToggles();
 }
 
 // ── Chart.js shared defaults ───────────────────────────────────────
@@ -2913,6 +2998,7 @@ function _markerPlugin(ceiling, color, overflowCount) {
 // ── Price chart method toggles ───────────────────────────────────────
 let _priceMethods = new Set(['lognormal']);
 let _useBayesBlocks = false;
+let _lastBayesBins = null;
 
 function _methodColor(m) {
   return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : m === 'bayes' ? 'bayes' : 'lognormal';
@@ -2922,23 +3008,26 @@ function _initPriceToggles() {
   const bar = document.getElementById('an-price-toggles');
   if (!bar) return;
   bar.querySelectorAll('.an-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const method = btn.dataset.method;
-      if (method === 'bayes') {
-        _useBayesBlocks = !_useBayesBlocks;
-        btn.classList.toggle('active-bayes', _useBayesBlocks);
-        await loadAnalytics();
-      } else if (_priceMethods.has(method)) {
+      if (_priceMethods.has(method)) {
         _priceMethods.delete(method);
         btn.classList.remove(`active-${_methodColor(method)}`);
-        renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
       } else {
         _priceMethods.add(method);
         btn.classList.add(`active-${_methodColor(method)}`);
-        renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
       }
+      renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown, _useBayesBlocks ? _lastBayesBins : null);
     });
   });
+  const checkbox = document.getElementById('an-bayes-checkbox');
+  if (checkbox) {
+    checkbox.addEventListener('change', () => {
+      _useBayesBlocks = checkbox.checked;
+      // Re-render from cache — no fetch needed, bayes bins are already loaded
+      renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown, _useBayesBlocks ? _lastBayesBins : null);
+    });
+  }
 }
 
 // ── Log-transformed KDE ────────────────────────────────────────────
@@ -2982,7 +3071,7 @@ function lognormalPdfPoints(values, nPoints = 200) {
 function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
   _destroyChart('chart-price');
 
-  // Store for toggle re-render
+  // Store for toggle re-render (bayes bins are owned by loadAnalytics, not here)
   _lastPriceBuckets = buckets;
   _lastPriceValues  = values;
   _lastOverflowCount = overflowCount;
@@ -3366,7 +3455,13 @@ function esc(str) {
         <button class="an-btn active-lognormal" data-method="lognormal">Log-Normal</button>
         <button class="an-btn" data-method="gaussian">Gaussian KDE</button>
         <button class="an-btn" data-method="logKde">Log KDE</button>
-        <button class="an-btn" data-method="bayes">Bayes Blocks</button>
+        <div class="an-bin-toggle-wrap">
+          <span>Histogram bin width:</span>
+          <div class="an-bin-toggle">
+            <input type="checkbox" id="an-bayes-checkbox">
+            <label for="an-bayes-checkbox"></label>
+          </div>
+        </div>
       </div>
       <div class="an-card__sub" id="an-price-sub"></div>
       <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>

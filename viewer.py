@@ -62,7 +62,9 @@ def bayesian_blocks(t):
     N = len(t)
     if N == 0:
         return []
-
+    
+    ncp_prior = math.log(N) # Default 4.0
+    
     # create length-(N + 1) array of cell edges
     edges = [t[0]] + [0.5 * (t[i + 1] + t[i]) for i in range(N - 1)] + [t[-1]]
     block_length = [t[-1] - e for e in edges]
@@ -83,7 +85,7 @@ def bayesian_blocks(t):
         fit_vec = [c * (math.log(c) - math.log(w)) for c, w in zip(count_vec, width)]
         for i in range(1, len(fit_vec)):
             fit_vec[i] += best[i - 1]
-        fit_vec = [f - 4.0 for f in fit_vec]
+        fit_vec = [f - ncp_prior for f in fit_vec]
 
         i_max = max(range(len(fit_vec)), key=lambda i: fit_vec[i])
         last[K] = i_max
@@ -104,6 +106,52 @@ def bayesian_blocks(t):
     change_points = change_points[i_cp:]
 
     return [edges[cp] for cp in change_points]
+
+def bayesian_blocks_log_transform(prices, min_width=3.0):
+
+    """Bayesian Blocks on log-transformed prices, with a minimum bin width.
+    
+    Works in two stages:
+      1. Run bayesian_blocks on log(price) so the algorithm sees a roughly
+         uniform distribution — suppressing the over-segmentation caused by
+         dense clusters of round-number prices in the lower range while
+         preserving sensitivity in the sparse high-price tail.
+      2. Exponentiate edges back to price-space, then merge any adjacent
+         edges closer than min_width to remove pathologically narrow bins.
+
+    Parameters
+    ----------
+    prices    : list of positive floats (raw prices, already filtered > 0)
+    min_width : minimum allowed bin width in price-space (default $5)
+
+    Returns
+    -------
+    edges : list of floats — bin edges in price-space, including both endpoints
+
+    """
+
+    if not prices:
+        return []
+      
+    log_prices = [math.log(p) for p in prices]
+    log_edges  = bayesian_blocks(log_prices)
+
+    if not log_edges:
+        return []
+
+    # Map edges back to price-space
+    price_edges = [math.exp(e) for e in log_edges]
+
+    # Merge bins narrower than min_width, always preserving the final edge
+    merged = [price_edges[0]]
+    for e in price_edges[1:-1]:
+        if e - merged[-1] >= min_width:
+            merged.append(e)
+    merged.append(price_edges[-1])
+
+    return [round(e, 2) for e in merged]
+
+
 
 
 app = Flask(__name__)
@@ -308,7 +356,7 @@ def api_analytics():
         # ── Bayesian Blocks adaptive bins (optional) ────────────────────────
         bayes_bins = None
         if request.args.get("bayes") == "1" and prices:
-            edges = bayesian_blocks(prices)
+            edges = bayesian_blocks_log_transform(prices)
             # Filter to [0, CEILING] range
             edges = [e for e in edges if 0 <= e <= BUCKET_CEILING]
             if len(edges) >= 2:

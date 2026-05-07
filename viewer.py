@@ -3399,7 +3399,7 @@ function renderRuns(runs) {
         datasets: [
           { label: 'Total scraped', data: totData,
             backgroundColor: c.rule + '55', borderRadius: 2 },
-          { label: 'New', data: newData, backgroundColor: colors, borderRadius: 2, yAxisID: 'y1' },
+          { label: 'New', data: newData, backgroundColor: c.sage + 'cc', borderRadius: 2, yAxisID: 'y1' },
         ],
       },
       options: {

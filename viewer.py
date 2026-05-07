@@ -23,8 +23,10 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template_string, request, send_from_directory
 
 from config import DB_PATH, IMAGE_DIR, DATA_DIR, RECOMMEND_THRESHOLD
+from bayesian_blocks import bayesian_blocks_log_transform
 
 SESSION_FILE = DATA_DIR / "posh_session.json"
+KDE_JS_PATH = DATA_DIR.parent / "kde.js"
 
 # ── Logging setup ──────────────────────────────────────────────────────────────
 # Writes to both stdout and data/monitor_viewer.log so recommender logs are
@@ -39,118 +41,6 @@ logging.basicConfig(
         logging.FileHandler(_MONITOR_LOG, encoding="utf-8"),
     ],
 )
-
-# ── Bayesian Blocks (Vanderplas 2012, adapted from Jake Vanderplas' reference) ──
-
-def bayesian_blocks(t):
-    """Bayesian Blocks Implementation
-
-    By Jake Vanderplas.  License: BSD
-    Based on algorithm outlined in http://adsabs.harvard.edu/abs/2012arXiv1207.5578S
-
-    Parameters
-    ----------
-    t : array-like
-        data to be histogrammed
-
-    Returns
-    -------
-    edges : ndarray
-        array containing the (N+1) bin edges
-    """
-    t = sorted(t)
-    N = len(t)
-    if N == 0:
-        return []
-    
-    ncp_prior = math.log(N) # Default 4.0
-    
-    # create length-(N + 1) array of cell edges
-    edges = [t[0]] + [0.5 * (t[i + 1] + t[i]) for i in range(N - 1)] + [t[-1]]
-    block_length = [t[-1] - e for e in edges]
-
-    # arrays needed for the iteration
-    nn_vec = [1] * N
-    best = [0.0] * N
-    last = [0] * N
-
-    #-----------------------------------------------------------------
-    # Start with first data cell; add one cell at each iteration
-    #-----------------------------------------------------------------
-    for K in range(N):
-        width = [max(block_length[i] - block_length[K + 1], 1e-10) for i in range(K + 1)]
-        count_vec = [sum(nn_vec[i:K + 1]) for i in range(K + 1)]
-        count_vec = [max(c, 1e-10) for c in count_vec]  # avoid log(0)
-
-        fit_vec = [c * (math.log(c) - math.log(w)) for c, w in zip(count_vec, width)]
-        for i in range(1, len(fit_vec)):
-            fit_vec[i] += best[i - 1]
-        fit_vec = [f - ncp_prior for f in fit_vec]
-
-        i_max = max(range(len(fit_vec)), key=lambda i: fit_vec[i])
-        last[K] = i_max
-        best[K] = fit_vec[i_max]
-
-    #-----------------------------------------------------------------
-    # Recover changepoints by iteratively peeling off the last block
-    #-----------------------------------------------------------------
-    change_points = [0] * N
-    i_cp = N
-    ind = N
-    while True:
-        i_cp -= 1
-        change_points[i_cp] = ind
-        if ind == 0:
-            break
-        ind = last[ind - 1]
-    change_points = change_points[i_cp:]
-
-    return [edges[cp] for cp in change_points]
-
-def bayesian_blocks_log_transform(prices, min_width=3.0):
-
-    """Bayesian Blocks on log-transformed prices, with a minimum bin width.
-    
-    Works in two stages:
-      1. Run bayesian_blocks on log(price) so the algorithm sees a roughly
-         uniform distribution — suppressing the over-segmentation caused by
-         dense clusters of round-number prices in the lower range while
-         preserving sensitivity in the sparse high-price tail.
-      2. Exponentiate edges back to price-space, then merge any adjacent
-         edges closer than min_width to remove pathologically narrow bins.
-
-    Parameters
-    ----------
-    prices    : list of positive floats (raw prices, already filtered > 0)
-    min_width : minimum allowed bin width in price-space (default $5)
-
-    Returns
-    -------
-    edges : list of floats — bin edges in price-space, including both endpoints
-
-    """
-
-    if not prices:
-        return []
-      
-    log_prices = [math.log(p) for p in prices]
-    log_edges  = bayesian_blocks(log_prices)
-
-    if not log_edges:
-        return []
-
-    # Map edges back to price-space
-    price_edges = [math.exp(e) for e in log_edges]
-
-    # Merge bins narrower than min_width, always preserving the final edge
-    merged = [price_edges[0]]
-    for e in price_edges[1:-1]:
-        if e - merged[-1] >= min_width:
-            merged.append(e)
-    merged.append(price_edges[-1])
-
-    return [round(e, 2) for e in merged]
-
 
 
 
@@ -707,6 +597,13 @@ def api_recommend_status():
 @app.route("/images/<path:filename>")
 def serve_image(filename):
     return send_from_directory(IMAGE_DIR, filename)
+
+
+@app.route("/viewer/kde.js")
+def serve_kde_js():
+    from pathlib import Path
+    kde_path = Path(__file__).parent / "kde.js"
+    return kde_path.read_text(encoding="utf-8"), 200, {"Content-Type": "application/javascript"}
 
 
 # ── HTML Template ──────────────────────────────────────────────────────────────
@@ -2970,43 +2867,6 @@ function renderScoreHist(hist, b) {
   );
 }
 
-// ── Price KDE (kernel density estimate) with boundary reflection ──
-function gaussianKde(values, ceiling, bandwidth, nPoints = 200) {
-  const n = values.length;
-  if (n === 0) return null;
-  // Reflect overflow values at the ceiling to reduce boundary bias
-  const reflected = values.flatMap(v => {
-    const out = [v];
-    if (v >= ceiling) {
-      const mirror = 2 * ceiling - v;
-      out.push(Math.max(0, mirror));
-    }
-    return out;
-  });
-  const m = reflected.length;
-  const mean = reflected.reduce((s, v) => s + v, 0) / m;
-  const std = Math.sqrt(reflected.reduce((s, v) => s + (v - mean) ** 2, 0) / (m - 1)) || 1;
-  const h = bandwidth || 1.06 * std * Math.pow(n, -0.2);
-  const lo = Math.min(...values);
-  const hi = Math.max(...values);
-  const pad = (hi - lo) * 0.15 || 15;
-  const xMin = Math.max(0, lo - pad);
-  const xMax = hi + pad;
-  const step = (xMax - xMin) / (nPoints - 1);
-  const points = [];
-  for (let i = 0; i < nPoints; i++) {
-    const x = xMin + i * step;
-    let density = 0;
-    for (let j = 0; j < m; j++) {
-      const u = (x - reflected[j]) / h;
-      density += Math.exp(-0.5 * u * u);
-    }
-    density /= m * h * Math.sqrt(2 * Math.PI);
-    points.push({ x, y: density });
-  }
-  return { points, xMin, xMax };
-}
-
 // ── Native Chart.js plugin: vertical marker line ───────────────────
 function _markerPlugin(ceiling, color, overflowCount) {
   return {
@@ -3078,43 +2938,6 @@ function _initPriceToggles() {
   }
 }
 
-// ── Log-transformed KDE ────────────────────────────────────────────
-function logKdePoints(values, ceiling, bandwidth, nPoints = 200) {
-  const positive = values.filter(v => v > 0);
-  const n = positive.length;
-  if (n === 0) return null;
-  const logVals = positive.map(v => Math.log(v));
-  const logKde = gaussianKde(logVals, null, bandwidth, nPoints);
-  if (!logKde) return null;
-  const { points } = logKde;
-  const pointsOut = points.map(p => ({ x: Math.exp(p.x), y: p.y }));
-  const valid = pointsOut.filter(p => p.x < (ceiling || 250));
-  if (valid.length === 0) return null;
-  return { points: valid, xMin: valid[0].x, xMax: valid[valid.length - 1].x };
-}
-
-// ── Log-normal parametric PDF ──────────────────────────────────────
-function lognormalPdfPoints(values, nPoints = 200) {
-  const positive = values.filter(v => v > 0);
-  const n = positive.length;
-  if (n < 2) return null;
-  const logVals = positive.map(v => Math.log(v));
-  const mu = logVals.reduce((s, v) => s + v, 0) / n;
-  const sigma = Math.sqrt(logVals.reduce((s, v) => s + (v - mu) ** 2, 0) / (n - 1)) || 1;
-  const xMin = Math.max(0.01, Math.exp(mu - 3 * sigma));
-  const xMax = Math.min(250, Math.exp(mu + 3 * sigma));
-  const step = (xMax - xMin) / (nPoints - 1);
-  const sqrt2PI = Math.sqrt(2 * Math.PI);
-  const points = [];
-  for (let i = 0; i < nPoints; i++) {
-    const x = xMin + i * step;
-    if (x <= 0) continue;
-    const z = (Math.log(x) - mu) / sigma;
-    const density = Math.exp(-0.5 * z * z) / (x * sigma * sqrt2PI);
-    points.push({ x, y: density });
-  }
-  return { points, xMin: points[0]?.x ?? xMin, xMax };
-}
 
 function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
   _destroyChart('chart-price');
@@ -3531,6 +3354,7 @@ function esc(str) {
   </div>
 </div>
 
+<script src="/viewer/kde.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </body>
 </html>

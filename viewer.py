@@ -2855,7 +2855,7 @@ function renderSummary(b) {
     { num: `${reviewed} / ${total}`,   label: `${pct(reviewed)}% reviewed`,   cls: '' },
     { num: `${saved} / ${total}`,      label: `${pct(saved)}% saved`,         cls: 'an-stat--gold' },
     { num: `${downvoted} / ${total}`,  label: `${pct(downvoted)}% downvoted`, cls: 'an-stat--accent' },
-    { num: fmt(b.nwt),                 label: 'NWT',                         cls: 'an-stat--accent' },
+    { num: fmt(b.nwt),                 label: 'NWT',                         cls: 'an-stat--sage' },
   ];
   document.getElementById('an-summary').innerHTML = items.map(i => `
     <div class="an-stat ${i.cls}">

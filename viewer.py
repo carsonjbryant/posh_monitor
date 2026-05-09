@@ -334,6 +334,15 @@ def api_review(listing_id):
     return jsonify({"ok": True})
 
 
+@app.route("/api/mark-all-seen", methods=["POST"])
+def api_mark_all_seen():
+    with _connect() as conn:
+        count = conn.execute(
+            "UPDATE listings SET reviewed = 1 WHERE reviewed = 0"
+        ).rowcount
+    return jsonify({"ok": True, "marked": count})
+
+
 @app.route("/api/downvote/<listing_id>", methods=["POST"])
 def api_downvote(listing_id):
     """Toggle the downvoted flag for a listing."""
@@ -728,9 +737,24 @@ HTML_TEMPLATE = r"""
     color: var(--ghost);
     margin-top: 2px;
   }
-  .stat--accent .stat__num { color: var(--accent); }
+ .stat--accent .stat__num { color: var(--accent); }
   .stat--gold   .stat__num { color: var(--gold); }
   .stat--sage   .stat__num { color: var(--sage); }
+  .stat__num--beige { color: var(--cream); }
+
+  .stat--unseen-active {
+    animation: unseen-pulse 2.4s ease-in-out infinite;
+    cursor: pointer;
+  }
+  .stat--unseen-active:hover { opacity: 0.85; }
+  .stat--unseen-active:active { opacity: 0.7; }
+
+  @keyframes unseen-pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(181,52,26,0.35); }
+    60%  { box-shadow: 0 0 0 7px rgba(181,52,26,0.00); }
+    100% { box-shadow: 0 0 0 0 rgba(181,52,26,0.00); }
+  }
+
   /* ── Mode toggle button ── */
   .btn-mode {
     background: var(--ink);
@@ -1770,10 +1794,10 @@ HTML_TEMPLATE = r"""
           <div class="stat__num" id="s-today">—</div>
           <div class="stat__label">Today</div>
         </div>
-        <div class="stat stat--accent">
-          <div class="stat__num" id="s-unrev">—</div>
-          <div class="stat__label">Unseen</div>
-        </div>
+     <div class="stat stat--accent stat--unseen-active" id="s-unrev-wrap" onclick="markAllSeen()" style="cursor:pointer" title="Click to mark all as seen">
+        <div class="stat__num" id="s-unrev"><span id="s-unrev-num">—</span></div>
+        <div class="stat__label">Unseen</div>
+      </div>
       </div>
       <button class="btn-recommend" id="btn-recommend" onclick="startRecommender()">✦ Recommend</button>
       <button class="btn-analytics" id="btn-analytics" onclick="toggleAnalytics()">↗ Analytics</button>
@@ -2072,14 +2096,26 @@ async function poshSave(listing_id, saving) {
 let _lastUnscored = 0;
 
 async function loadStats() {
-  const r = await fetch('/api/stats');
-  const d = await r.json();
-  document.getElementById('s-total').textContent    = d.total;
-  document.getElementById('s-today').textContent    = d.new_today;
-  document.getElementById('s-interest').textContent = d.interested;
-  document.getElementById('s-unrev').textContent    = d.unreviewed;
-  _lastUnscored = d.unscored || 0;
-  _updateRecommendBtn();
+   const r = await fetch('/api/stats');
+   const d = await r.json();
+   document.getElementById('s-total').textContent    = d.total;
+   document.getElementById('s-today').textContent    = d.new_today;
+   document.getElementById('s-interest').textContent = d.interested;
+   const unrevEl = document.getElementById('s-unrev');
+   const numEl   = document.getElementById('s-unrev-num');
+   const wrapEl  = document.getElementById('s-unrev-wrap');
+   numEl.textContent   = d.unreviewed;
+   if (d.unreviewed > 0) {
+     wrapEl.classList.add('stat--accent', 'stat--unseen-active');
+     wrapEl.classList.remove('stat--beige');
+     unrevEl.classList.remove('stat__num--beige');
+   } else {
+     wrapEl.classList.remove('stat--accent', 'stat--unseen-active');
+     wrapEl.classList.add('stat--beige');
+     unrevEl.classList.add('stat__num--beige');
+   }
+   _lastUnscored = d.unscored || 0;
+   _updateRecommendBtn();
 
   if (d.last_run) {
     const dt  = new Date(d.last_run.finished_at).toLocaleString();
@@ -2526,15 +2562,43 @@ function saveNote(id, value) {
 }
 
 async function patch(id, data) {
-  await fetch(`/api/review/${id}`, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body:    JSON.stringify(data),
-  });
-}
+   await fetch(`/api/review/${id}`, {
+     method:  'POST',
+     headers: { 'Content-Type': 'application/json' },
+     body:    JSON.stringify(data),
+   });
+ }
 
-// ══════════════════════════════════════════════════════════════════
-// Score dual-handle slider
+async function markAllSeen() {
+    const unrevEl = document.getElementById('s-unrev');
+    const numEl   = document.getElementById('s-unrev-num');
+    const wrapEl  = document.getElementById('s-unrev-wrap');
+    const unrev = parseInt(numEl.textContent) || 0;
+    if (unrev === 0) return;
+    const spinner = toast('Marking all as seen…', 'spinner', 0);
+    try {
+      const r = await fetch('/api/mark-all-seen', { method: 'POST' });
+      const data = await r.json();
+      spinner.remove();
+      if (data.ok) {
+        toast(`✓ Marked ${data.marked} as seen`, 'ok');
+        numEl.textContent = '0';
+        wrapEl.classList.remove('stat--accent', 'stat--unseen-active');
+        wrapEl.classList.add('stat--beige');
+        unrevEl.classList.add('stat__num--beige');
+        loadListings();
+        loadStats();
+      } else {
+        toast('⚠ Failed to mark all as seen', 'error');
+      }
+    } catch (err) {
+      spinner.remove();
+      toast('⚠ Failed to mark all as seen', 'error');
+    }
+  }
+
+ // ══════════════════════════════════════════════════════════════════
+ // Score dual-handle slider
 // ══════════════════════════════════════════════════════════════════
 function onScoreSlider() {
   const minEl = document.getElementById('f-score-min');
@@ -2710,6 +2774,15 @@ function _destroyChart(id) {
   if (_chartInstances[id]) {
     _chartInstances[id].destroy();
     delete _chartInstances[id];
+  }
+  if (id === 'chart-price') {
+    const c = document.getElementById('chart-price');
+    if (c && c._priceHistHandler) {
+      c.removeEventListener('mousemove', c._priceHistHandler);
+      c._priceHistHandler = null;
+    }
+    const t = document.getElementById('price-hist-tooltip');
+    if (t) t.style.display = 'none';
   }
 }
 
@@ -3041,7 +3114,7 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
   const datasets = [
     {
       label: 'Histogram',
-      data: [],
+      data: histEntries.map(e => ({ x: (e.lo + e.hi) / 2, y: e.count })),
       backgroundColor: 'transparent',
       borderWidth: 0,
     },
@@ -3060,10 +3133,10 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
   ];
 
   // ── Custom plugin: draw histogram bars (fixed or variable-width) ──
-  const isBayes = !!bayesBins;
   const histBarPlugin = {
     id: 'histBars',
     afterDatasetsDraw: (chart) => {
+      if (chart.getDatasetMeta(0).hidden) return;
       const { ctx, chartArea, scales } = chart;
       const yTop = chartArea.top;
       const yBot = chartArea.bottom;
@@ -3077,22 +3150,6 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
     },
   };
 
-  // ── Tooltip: find bin range for a given x value ───────────────────
-  function _tooltipBinLabel(xVal) {
-    if (isBayes) {
-      // Binary-search bayesBins for the bin containing xVal
-      const lo = Math.round(xVal);
-      for (const b of bayesBins) {
-        if (lo >= b.lo && lo < b.hi)
-          return ` ${b.count}  $${b.lo}–$${b.hi}`;
-      }
-      return ` ${histMax}  $${Math.round(xVal)}`;
-    }
-    const BIN_WIDTH = 10;
-    const lo = Math.floor(xVal / BIN_WIDTH) * BIN_WIDTH;
-    return ` ${histEntries.find(e => e.lo === lo)?.count ?? 0}  $${lo}–$${lo + BIN_WIDTH}`;
-  }
-
   _chartInstances['chart-price'] = new Chart(
     document.getElementById('chart-price'),
     {
@@ -3103,24 +3160,12 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
         plugins: {
           ..._baseOpts(c).plugins,
           legend: {
-            display: activeCurves.length > 0,
+            display: true,
             labels: {
               color: c.ghost, font: { family: "'DM Mono', monospace", size: 9 },
               boxWidth: 12, boxHeight: 2, padding: 8,
             }
           },
-          tooltip: {
-            ..._baseOpts(c).plugins.tooltip,
-            mode: 'index',
-            callbacks: {
-              title: () => '',
-              label: ctx => {
-                if (ctx.dataset.type === 'line')
-                  return ` ${ctx.dataset.label}: $${ctx.raw.x.toFixed(0)}`;
-                return _tooltipBinLabel(ctx.raw.x);
-              }
-            }
-          }
         },
         scales: {
           x: {
@@ -3137,6 +3182,33 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
       plugins: [_markerPlugin(OVERFLOW_CEILING, c.accent + '88', overflowCount), histBarPlugin],
     }
   );
+
+  // ── Custom cursor-following tooltip for histogram bars ──
+  const _priceHistCanvas = document.getElementById('chart-price');
+  const _priceHistTooltip = document.getElementById('price-hist-tooltip');
+  function _priceHistMouseMove(e) {
+    const ch = _chartInstances['chart-price'];
+    if (!ch || !ch.scales.x) { _priceHistTooltip.style.display = 'none'; return; }
+    const rect = _priceHistCanvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const dataX = ch.scales.x.getValueForPixel(px);
+    if (dataX == null) { _priceHistTooltip.style.display = 'none'; return; }
+    let bin = null;
+    for (const b of histEntries) {
+      if (dataX >= b.lo && dataX < b.hi) { bin = b; break; }
+    }
+    if (!bin) { _priceHistTooltip.style.display = 'none'; return; }
+    _priceHistTooltip.style.display = 'block';
+    _priceHistTooltip.textContent = `${bin.count}  $${bin.lo}–$${bin.hi}`;
+    let tx = e.clientX + 12, ty = e.clientY - _priceHistTooltip.offsetHeight - 8;
+    if (tx + _priceHistTooltip.offsetWidth > window.innerWidth - 8) tx = e.clientX - _priceHistTooltip.offsetWidth - 12;
+    if (ty < 8) ty = e.clientY + 16;
+    _priceHistTooltip.style.left = tx + 'px';
+    _priceHistTooltip.style.top = ty + 'px';
+  }
+  _priceHistCanvas.addEventListener('mousemove', _priceHistMouseMove);
+  _priceHistCanvas.addEventListener('mouseleave', () => { _priceHistTooltip.style.display = 'none'; });
+  _priceHistCanvas._priceHistHandler = _priceHistMouseMove;
 }
 
 // ── Cumulative growth ─────────────────────────────────────────────
@@ -3336,6 +3408,7 @@ function esc(str) {
       </div>
       <div class="an-card__sub" id="an-price-sub"></div>
       <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>
+      <div id="price-hist-tooltip" style="display:none;position:fixed;pointer-events:none;z-index:1000;padding:4px 10px;background:#1a1a2e;color:#c8c8d0;font-family:'DM Mono',monospace;font-size:11px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.3);"></div>
     </div>
   </div>
 

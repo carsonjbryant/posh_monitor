@@ -3166,6 +3166,7 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
               boxWidth: 12, boxHeight: 2, padding: 8,
             }
           },
+          tooltip: { enabled: false },
         },
         scales: {
           x: {
@@ -3194,12 +3195,22 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
     const dataX = ch.scales.x.getValueForPixel(px);
     if (dataX == null) { _priceHistTooltip.style.display = 'none'; return; }
     let bin = null;
+    if (ch.getDatasetMeta(0).hidden) { _priceHistTooltip.style.display = 'none'; return; }
     for (const b of histEntries) {
       if (dataX >= b.lo && dataX < b.hi) { bin = b; break; }
     }
     if (!bin) { _priceHistTooltip.style.display = 'none'; return; }
+
+    // Y-coordinate check: tooltip only shows within the actual bar area
+    const yTop = ch.chartArea.top;
+    const yBot = ch.chartArea.bottom;
+    const barH = (bin.count / histMax) * (yBot - yTop);
+    const barTop = yBot - barH;
+    const py = e.clientY - rect.top;
+    if (py < barTop) { _priceHistTooltip.style.display = 'none'; return; }
+
     _priceHistTooltip.style.display = 'block';
-    _priceHistTooltip.textContent = `${bin.count}  $${bin.lo}–$${bin.hi}`;
+    _priceHistTooltip.innerHTML = `<table style="border-collapse:collapse"><tr><td style="text-align:right;padding-right:6px;white-space:nowrap">Bin Edges:</td><td>[$${bin.lo}, $${bin.hi})</td></tr><tr><td style="text-align:right;padding-right:6px;white-space:nowrap">Count:</td><td>${bin.count}</td></tr></table>`;
     let tx = e.clientX + 12, ty = e.clientY - _priceHistTooltip.offsetHeight - 8;
     if (tx + _priceHistTooltip.offsetWidth > window.innerWidth - 8) tx = e.clientX - _priceHistTooltip.offsetWidth - 12;
     if (ty < 8) ty = e.clientY + 16;
@@ -3408,7 +3419,7 @@ function esc(str) {
       </div>
       <div class="an-card__sub" id="an-price-sub"></div>
       <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>
-      <div id="price-hist-tooltip" style="display:none;position:fixed;pointer-events:none;z-index:1000;padding:4px 10px;background:#1a1a2e;color:#c8c8d0;font-family:'DM Mono',monospace;font-size:11px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.3);"></div>
+      <div id="price-hist-tooltip" style="display:none;position:fixed;pointer-events:none;z-index:1000;padding:4px 10px;background:#1a1a2e;color:#c8c8d0;font-family:'DM Mono',monospace;font-size:11px;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,0.3);white-space:pre-line;line-height:1.4;"></div>
     </div>
   </div>
 

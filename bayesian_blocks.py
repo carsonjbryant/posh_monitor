@@ -24,7 +24,13 @@ def bayesian_blocks(t):
     if N == 0:
         return []
 
-    ncp_prior = math.log(N)  # Default 4.0
+    # ncp_prior ("number of change points prior") is the penalty subtracted from
+    # each candidate partition's fitness score. It controls the tradeoff between
+    # fit quality and model complexity: higher values produce fewer, broader blocks
+    # while lower values allow more change points. log(N) is the standard heuristic
+    # — it scales gently with data size, avoiding over-segmentation on small inputs.
+    # Values in the range 4–6 are reasonable for manually tuned behaviour.
+    ncp_prior = math.log(N)  
 
     # create length-(N + 1) array of cell edges
     edges = [t[0]] + [0.5 * (t[i + 1] + t[i]) for i in range(N - 1)] + [t[-1]]
@@ -83,7 +89,7 @@ def bayesian_blocks_log_transform(prices, min_width=3.0):
     Parameters
     ----------
     prices    : list of positive floats (raw prices, already filtered > 0)
-    min_width : minimum allowed bin width in price-space (default $5)
+    min_width : minimum allowed bin width in price-space (default $3)
 
     Returns
     -------

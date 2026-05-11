@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import random
 import sqlite3
 import sys
@@ -22,8 +23,10 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template_string, request, send_from_directory
 
 from config import DB_PATH, IMAGE_DIR, DATA_DIR, RECOMMEND_THRESHOLD
+from bayesian_blocks import bayesian_blocks_log_transform
 
 SESSION_FILE = DATA_DIR / "posh_session.json"
+KDE_JS_PATH = DATA_DIR.parent / "kde.js"
 
 # ── Logging setup ──────────────────────────────────────────────────────────────
 # Writes to both stdout and data/monitor_viewer.log so recommender logs are
@@ -38,6 +41,8 @@ logging.basicConfig(
         logging.FileHandler(_MONITOR_LOG, encoding="utf-8"),
     ],
 )
+
+
 
 app = Flask(__name__)
 
@@ -187,7 +192,7 @@ def api_stats():
             "SELECT COUNT(*) FROM listings WHERE score IS NULL"
         ).fetchone()[0]
         last_run = conn.execute(
-            "SELECT started_at, finished_at, status FROM scrape_runs ORDER BY id DESC LIMIT 1"
+            "SELECT finished_at, status FROM scrape_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
 
     return jsonify({
@@ -213,8 +218,6 @@ def api_analytics():
              ORDER BY bucket
         """).fetchall()
         score_hist = {str(r["bucket"]): r["cnt"] for r in score_rows}
-        score_values = [r["score"] for r in conn.execute(
-            "SELECT score FROM listings WHERE score IS NOT NULL").fetchall()]
 
         # ── Price histogram (variable-width buckets) ────────────────────────
         price_rows = conn.execute("""
@@ -239,6 +242,22 @@ def api_analytics():
                     price_buckets_by_key[key] = {"mid": mid, "label": key, "count": 0}
                 price_buckets_by_key[key]["count"] += 1
         price_buckets = sorted(price_buckets_by_key.values(), key=lambda x: x["mid"])
+
+        # ── Bayesian Blocks adaptive bins (optional) ────────────────────────
+        bayes_bins = None
+        if request.args.get("bayes") == "1" and prices:
+            edges = bayesian_blocks_log_transform(prices)
+            # Filter to [0, CEILING] range
+            edges = [e for e in edges if 0 <= e <= BUCKET_CEILING]
+            if len(edges) >= 2:
+                # Count values per bin
+                bayes_bins = []
+                for i in range(len(edges) - 1):
+                    lo, hi = edges[i], edges[i + 1]
+                    is_last = (i == len(edges) - 2)
+                    count = sum(1 for p in prices if lo <= p < hi or (is_last and p == hi))
+                    if count > 0:
+                        bayes_bins.append({"lo": round(lo, 2), "hi": round(hi, 2), "count": count})
 
         # ── Cumulative listings over time (by day) ──────────────────────────
         daily_rows = conn.execute("""
@@ -285,8 +304,8 @@ def api_analytics():
         "score_hist":   score_hist,
         "price_buckets": price_buckets,
         "price_values":  prices,
-        "score_values":  score_values,
         "overflow_count": overflow_count,
+        "bayes_bins":    bayes_bins,
         "cumulative":   cumulative,
         "runs":         runs,
         "breakdown":    dict(breakdown),
@@ -313,6 +332,15 @@ def api_review(listing_id):
         )
 
     return jsonify({"ok": True})
+
+
+@app.route("/api/mark-all-seen", methods=["POST"])
+def api_mark_all_seen():
+    with _connect() as conn:
+        count = conn.execute(
+            "UPDATE listings SET reviewed = 1 WHERE reviewed = 0"
+        ).rowcount
+    return jsonify({"ok": True, "marked": count})
 
 
 @app.route("/api/downvote/<listing_id>", methods=["POST"])
@@ -580,6 +608,13 @@ def serve_image(filename):
     return send_from_directory(IMAGE_DIR, filename)
 
 
+@app.route("/viewer/kde.js")
+def serve_kde_js():
+    from pathlib import Path
+    kde_path = Path(__file__).parent / "kde.js"
+    return kde_path.read_text(encoding="utf-8"), 200, {"Content-Type": "application/javascript"}
+
+
 # ── HTML Template ──────────────────────────────────────────────────────────────
 
 HTML_TEMPLATE = r"""
@@ -702,9 +737,24 @@ HTML_TEMPLATE = r"""
     color: var(--ghost);
     margin-top: 2px;
   }
-  .stat--accent .stat__num { color: var(--accent); }
+ .stat--accent .stat__num { color: var(--accent); }
   .stat--gold   .stat__num { color: var(--gold); }
   .stat--sage   .stat__num { color: var(--sage); }
+  .stat__num--beige { color: var(--cream); }
+
+  .stat--unseen-active {
+    animation: unseen-pulse 2.4s ease-in-out infinite;
+    cursor: pointer;
+  }
+  .stat--unseen-active:hover { opacity: 0.85; }
+  .stat--unseen-active:active { opacity: 0.7; }
+
+  @keyframes unseen-pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(181,52,26,0.35); }
+    60%  { box-shadow: 0 0 0 7px rgba(181,52,26,0.00); }
+    100% { box-shadow: 0 0 0 0 rgba(181,52,26,0.00); }
+  }
+
   /* ── Mode toggle button ── */
   .btn-mode {
     background: var(--ink);
@@ -1577,7 +1627,7 @@ HTML_TEMPLATE = r"""
     font-family: 'DM Mono', monospace;
     font-size: 0.58rem;
     letter-spacing: 0.08em;
-    text-transform: uppercase;
+    text-transform: none;
     color: var(--ghost);
     cursor: pointer;
     transition: all 0.15s;
@@ -1587,6 +1637,85 @@ HTML_TEMPLATE = r"""
   .an-price-toggle .an-btn.active-gaussian { background: var(--gold); color: #fff; border-color: var(--gold); }
   .an-price-toggle .an-btn.active-logkde   { background: var(--teal); color: #fff; border-color: var(--teal); }
   .an-price-toggle .an-btn.active-lognormal { background: var(--purple); color: #fff; border-color: var(--purple); }
+
+  /* ── Adaptive bins pill toggle ── */
+  .an-bin-toggle-wrap {
+    display: flex; align-items: center; gap: 0.5rem;
+    margin-left: auto;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.58rem;
+    letter-spacing: 0.06em;
+    text-transform: none;
+    color: var(--ghost);
+    white-space: nowrap;
+    user-select: none;
+  }
+  .an-bin-toggle-wrap > span {
+    color: var(--ghost);
+  }
+  .an-bin-toggle {
+    position: relative;
+    height: 22px;
+    display: flex;
+    align-items: center;
+  }
+  .an-bin-toggle input[type="checkbox"] {
+    position: absolute;
+    left: 0; top: 0;
+    z-index: 10;
+    width: 100%; height: 100%;
+    cursor: pointer;
+    opacity: 0;
+    margin: 0;
+  }
+  .an-bin-toggle label {
+    position: relative;
+    display: flex;
+    height: 100%;
+    align-items: center;
+    pointer-events: none;
+  }
+  /* The pill track */
+  .an-bin-toggle label:before {
+    content: '';
+    background: var(--rule);
+    height: 22px;
+    width: 116px;
+    display: inline-block;
+    border-radius: 3px;
+    box-sizing: border-box;
+    transition: background 0.18s ease-in;
+  }
+  /* The sliding thumb with text */
+  .an-bin-toggle label:after {
+    content: 'Fixed';
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 54px;
+    height: 16px;
+    z-index: 2;
+    display: grid;
+    place-content: center;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.56rem;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: none;
+    color: #fff;
+    background: var(--ghost);
+    border-radius: 2px;
+    box-sizing: border-box;
+    transition: transform 0.22s ease-in-out, background 0.18s ease-in-out;
+  }
+  .an-bin-toggle input[type="checkbox"]:checked + label:before {
+    background: color-mix(in srgb, var(--purple) 18%, var(--cream));
+  }
+  .an-bin-toggle input[type="checkbox"]:checked + label:after {
+    content: 'Adaptive';
+    background: var(--purple);
+    transform: translateX(59px);
+  }
 
   /* ── Toast notifications ── */
   #toast-container {
@@ -1665,10 +1794,10 @@ HTML_TEMPLATE = r"""
           <div class="stat__num" id="s-today">—</div>
           <div class="stat__label">Today</div>
         </div>
-        <div class="stat stat--accent">
-          <div class="stat__num" id="s-unrev">—</div>
-          <div class="stat__label">Unseen</div>
-        </div>
+     <div class="stat stat--accent stat--unseen-active" id="s-unrev-wrap" onclick="markAllSeen()" style="cursor:pointer" title="Click to mark all as seen">
+        <div class="stat__num" id="s-unrev"><span id="s-unrev-num">—</span></div>
+        <div class="stat__label">Unseen</div>
+      </div>
       </div>
       <button class="btn-recommend" id="btn-recommend" onclick="startRecommender()">✦ Recommend</button>
       <button class="btn-analytics" id="btn-analytics" onclick="toggleAnalytics()">↗ Analytics</button>
@@ -1967,19 +2096,30 @@ async function poshSave(listing_id, saving) {
 let _lastUnscored = 0;
 
 async function loadStats() {
-  const r = await fetch('/api/stats');
-  const d = await r.json();
-  document.getElementById('s-total').textContent    = d.total;
-  document.getElementById('s-today').textContent    = d.new_today;
-  document.getElementById('s-interest').textContent = d.interested;
-  document.getElementById('s-unrev').textContent    = d.unreviewed;
-  _lastUnscored = d.unscored || 0;
-  _updateRecommendBtn();
+   const r = await fetch('/api/stats');
+   const d = await r.json();
+   document.getElementById('s-total').textContent    = d.total;
+   document.getElementById('s-today').textContent    = d.new_today;
+   document.getElementById('s-interest').textContent = d.interested;
+   const unrevEl = document.getElementById('s-unrev');
+   const numEl   = document.getElementById('s-unrev-num');
+   const wrapEl  = document.getElementById('s-unrev-wrap');
+   numEl.textContent   = d.unreviewed;
+   if (d.unreviewed > 0) {
+     wrapEl.classList.add('stat--accent', 'stat--unseen-active');
+     wrapEl.classList.remove('stat--beige');
+     unrevEl.classList.remove('stat__num--beige');
+   } else {
+     wrapEl.classList.remove('stat--accent', 'stat--unseen-active');
+     wrapEl.classList.add('stat--beige');
+     unrevEl.classList.add('stat__num--beige');
+   }
+   _lastUnscored = d.unscored || 0;
+   _updateRecommendBtn();
 
   if (d.last_run) {
-    const ts  = d.last_run.finished_at || d.last_run.started_at;
-    const dt  = ts ? new Date(ts).toLocaleString() : '—';
-    const cls = d.last_run.status === 'ok' ? 'run-ok' : d.last_run.status === 'running' ? 'run-ok' : 'run-err';
+    const dt  = new Date(d.last_run.finished_at).toLocaleString();
+    const cls = d.last_run.status === 'ok' ? 'run-ok' : 'run-err';
     document.getElementById('last-run').innerHTML =
       `Last scrape: <span class="${cls}">${dt} &mdash; ${d.last_run.status}</span>`;
   }
@@ -2422,15 +2562,43 @@ function saveNote(id, value) {
 }
 
 async function patch(id, data) {
-  await fetch(`/api/review/${id}`, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body:    JSON.stringify(data),
-  });
-}
+   await fetch(`/api/review/${id}`, {
+     method:  'POST',
+     headers: { 'Content-Type': 'application/json' },
+     body:    JSON.stringify(data),
+   });
+ }
 
-// ══════════════════════════════════════════════════════════════════
-// Score dual-handle slider
+async function markAllSeen() {
+    const unrevEl = document.getElementById('s-unrev');
+    const numEl   = document.getElementById('s-unrev-num');
+    const wrapEl  = document.getElementById('s-unrev-wrap');
+    const unrev = parseInt(numEl.textContent) || 0;
+    if (unrev === 0) return;
+    const spinner = toast('Marking all as seen…', 'spinner', 0);
+    try {
+      const r = await fetch('/api/mark-all-seen', { method: 'POST' });
+      const data = await r.json();
+      spinner.remove();
+      if (data.ok) {
+        toast(`✓ Marked ${data.marked} as seen`, 'ok');
+        numEl.textContent = '0';
+        wrapEl.classList.remove('stat--accent', 'stat--unseen-active');
+        wrapEl.classList.add('stat--beige');
+        unrevEl.classList.add('stat__num--beige');
+        loadListings();
+        loadStats();
+      } else {
+        toast('⚠ Failed to mark all as seen', 'error');
+      }
+    } catch (err) {
+      spinner.remove();
+      toast('⚠ Failed to mark all as seen', 'error');
+    }
+  }
+
+ // ══════════════════════════════════════════════════════════════════
+ // Score dual-handle slider
 // ══════════════════════════════════════════════════════════════════
 function onScoreSlider() {
   const minEl = document.getElementById('f-score-min');
@@ -2550,6 +2718,7 @@ function _resetRecommendBtn() {
 // Analytics
 // ══════════════════════════════════════════════════════════════════
 let _analyticsOpen   = false;
+let _togglesInitialized = false;
 let _chartInstances       = {};   // keyed by canvas id — destroyed on reload
 let _lastPriceBuckets     = null;
 let _lastPriceValues      = null;
@@ -2565,18 +2734,24 @@ function toggleAnalytics() {
   if (_analyticsOpen) {
     if (isFocusMode) toggleMode();   // return to grid first
     loadAnalytics();
+    if (!_togglesInitialized) {
+      _initPriceToggles();
+      _togglesInitialized = true;
+    }
   }
 }
 
 async function loadAnalytics() {
-  const r    = await fetch('/api/analytics');
+  // Always fetch bayes=1 so adaptive bins are pre-cached — toggle never needs a re-fetch
+  const r    = await fetch('/api/analytics?bayes=1');
   const data = await r.json();
+  _lastBayesBins = data.bayes_bins ?? null;   // cache once; never wiped by re-renders
   renderSummary(data.breakdown);
-  renderScoreHist(data.score_hist, data.breakdown, data.score_values);
-  renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown);
+  renderScoreHist(data.score_hist, data.breakdown);
+  renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown,
+                  _useBayesBlocks ? _lastBayesBins : null);
   renderGrowth(data.cumulative);
   renderRuns(data.runs);
-  _initPriceToggles();
 }
 
 // ── Chart.js shared defaults ───────────────────────────────────────
@@ -2599,6 +2774,15 @@ function _destroyChart(id) {
   if (_chartInstances[id]) {
     _chartInstances[id].destroy();
     delete _chartInstances[id];
+  }
+  if (id === 'chart-price') {
+    const c = document.getElementById('chart-price');
+    if (c && c._priceHistHandler) {
+      c.removeEventListener('mousemove', c._priceHistHandler);
+      c._priceHistHandler = null;
+    }
+    const t = document.getElementById('price-hist-tooltip');
+    if (t) t.style.display = 'none';
   }
 }
 
@@ -2641,7 +2825,7 @@ function renderSummary(b) {
     { num: `${reviewed} / ${total}`,   label: `${pct(reviewed)}% reviewed`,   cls: '' },
     { num: `${saved} / ${total}`,      label: `${pct(saved)}% saved`,         cls: 'an-stat--gold' },
     { num: `${downvoted} / ${total}`,  label: `${pct(downvoted)}% downvoted`, cls: 'an-stat--accent' },
-    { num: fmt(b.nwt),                 label: 'NWT',                         cls: 'an-stat--accent' },
+    { num: fmt(b.nwt),                 label: 'NWT',                         cls: 'an-stat--sage' },
   ];
   document.getElementById('an-summary').innerHTML = items.map(i => `
     <div class="an-stat ${i.cls}">
@@ -2651,7 +2835,7 @@ function renderSummary(b) {
 }
 
 // ── Score histogram ───────────────────────────────────────────────
-function renderScoreHist(hist, b, scoreValues) {
+function renderScoreHist(hist, b) {
   _destroyChart('chart-score');
   const c      = _chartDefaults();
   const labels = ['0','1','2','3','4','5','6','7','8','9','10'];
@@ -2661,10 +2845,13 @@ function renderScoreHist(hist, b, scoreValues) {
   document.getElementById('an-score-sub').textContent =
     `${b.scored} scored listings`;
 
-  // ── Compute true median from raw scores ────────────────────────
-  const sorted = (scoreValues ?? []).slice().sort((a, b) => a - b);
-  const n = sorted.length;
-  let median = n > 0 ? sorted[Math.floor(n / 2)] : 0;
+  // ── Compute median from histogram ──────────────────────────────
+  const total = data.reduce((s, v) => s + v, 0);
+  let half = total / 2, median = 0;
+  for (let i = 0; i < data.length; i++) {
+    half -= data[i];
+    if (half <= 0) { median = i; break; }
+  }
   const recommended = b.recommended ?? 0;
   const medLinePlugin = {
     id: 'medianLine',
@@ -2753,43 +2940,6 @@ function renderScoreHist(hist, b, scoreValues) {
   );
 }
 
-// ── Price KDE (kernel density estimate) with boundary reflection ──
-function gaussianKde(values, ceiling, bandwidth, nPoints = 200) {
-  const n = values.length;
-  if (n === 0) return null;
-  // Reflect overflow values at the ceiling to reduce boundary bias
-  const reflected = values.flatMap(v => {
-    const out = [v];
-    if (v >= ceiling) {
-      const mirror = 2 * ceiling - v;
-      out.push(Math.max(0, mirror));
-    }
-    return out;
-  });
-  const m = reflected.length;
-  const mean = reflected.reduce((s, v) => s + v, 0) / m;
-  const std = Math.sqrt(reflected.reduce((s, v) => s + (v - mean) ** 2, 0) / (m - 1)) || 1;
-  const h = bandwidth || 1.06 * std * Math.pow(n, -0.2);
-  const lo = Math.min(...values);
-  const hi = Math.max(...values);
-  const pad = (hi - lo) * 0.15 || 15;
-  const xMin = Math.max(0, lo - pad);
-  const xMax = hi + pad;
-  const step = (xMax - xMin) / (nPoints - 1);
-  const points = [];
-  for (let i = 0; i < nPoints; i++) {
-    const x = xMin + i * step;
-    let density = 0;
-    for (let j = 0; j < m; j++) {
-      const u = (x - reflected[j]) / h;
-      density += Math.exp(-0.5 * u * u);
-    }
-    density /= m * h * Math.sqrt(2 * Math.PI);
-    points.push({ x, y: density });
-  }
-  return { points, xMin, xMax };
-}
-
 // ── Native Chart.js plugin: vertical marker line ───────────────────
 function _markerPlugin(ceiling, color, overflowCount) {
   return {
@@ -2828,73 +2978,44 @@ function _markerPlugin(ceiling, color, overflowCount) {
 
 // ── Price chart method toggles ───────────────────────────────────────
 let _priceMethods = new Set(['lognormal']);
+let _useBayesBlocks = false;
+let _lastBayesBins = null;
 
 function _methodColor(m) {
-  return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : 'lognormal';
+  return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : m === 'bayes' ? 'bayes' : 'lognormal';
 }
 
 function _initPriceToggles() {
   const bar = document.getElementById('an-price-toggles');
   if (!bar) return;
-  if (bar.dataset._bound) return;
-  bar.dataset._bound = '1';
-  bar.addEventListener('click', (e) => {
-    const btn = e.target.closest('.an-btn');
-    if (!btn) return;
-    const method = btn.dataset.method;
-    if (_priceMethods.has(method)) {
-      _priceMethods.delete(method);
-      btn.classList.remove(`active-${_methodColor(method)}`);
-    } else {
-      _priceMethods.add(method);
-      btn.classList.add(`active-${_methodColor(method)}`);
-    }
-    renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown);
+  bar.querySelectorAll('.an-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const method = btn.dataset.method;
+      if (_priceMethods.has(method)) {
+        _priceMethods.delete(method);
+        btn.classList.remove(`active-${_methodColor(method)}`);
+      } else {
+        _priceMethods.add(method);
+        btn.classList.add(`active-${_methodColor(method)}`);
+      }
+      renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown, _useBayesBlocks ? _lastBayesBins : null);
+    });
   });
-}
-
-// ── Log-transformed KDE ────────────────────────────────────────────
-function logKdePoints(values, ceiling, bandwidth, nPoints = 200) {
-  const positive = values.filter(v => v > 0);
-  const n = positive.length;
-  if (n === 0) return null;
-  const logVals = positive.map(v => Math.log(v));
-  const logKde = gaussianKde(logVals, null, bandwidth, nPoints);
-  if (!logKde) return null;
-  const { points } = logKde;
-  const pointsOut = points.map(p => ({ x: Math.exp(p.x), y: p.y }));
-  const valid = pointsOut.filter(p => p.x < (ceiling || 250));
-  if (valid.length === 0) return null;
-  return { points: valid, xMin: valid[0].x, xMax: valid[valid.length - 1].x };
-}
-
-// ── Log-normal parametric PDF ──────────────────────────────────────
-function lognormalPdfPoints(values, nPoints = 200) {
-  const positive = values.filter(v => v > 0);
-  const n = positive.length;
-  if (n < 2) return null;
-  const logVals = positive.map(v => Math.log(v));
-  const mu = logVals.reduce((s, v) => s + v, 0) / n;
-  const sigma = Math.sqrt(logVals.reduce((s, v) => s + (v - mu) ** 2, 0) / (n - 1)) || 1;
-  const xMin = Math.max(0.01, Math.exp(mu - 3 * sigma));
-  const xMax = Math.min(250, Math.exp(mu + 3 * sigma));
-  const step = (xMax - xMin) / (nPoints - 1);
-  const sqrt2PI = Math.sqrt(2 * Math.PI);
-  const points = [];
-  for (let i = 0; i < nPoints; i++) {
-    const x = xMin + i * step;
-    if (x <= 0) continue;
-    const z = (Math.log(x) - mu) / sigma;
-    const density = Math.exp(-0.5 * z * z) / (x * sigma * sqrt2PI);
-    points.push({ x, y: density });
+  const checkbox = document.getElementById('an-bayes-checkbox');
+  if (checkbox) {
+    checkbox.addEventListener('change', () => {
+      _useBayesBlocks = checkbox.checked;
+      // Re-render from cache — no fetch needed, bayes bins are already loaded
+      renderPriceHist(_lastPriceBuckets, _lastPriceValues, _lastOverflowCount, _lastBreakdown, _useBayesBlocks ? _lastBayesBins : null);
+    });
   }
-  return { points, xMin: points[0]?.x ?? xMin, xMax };
 }
 
-function renderPriceHist(buckets, values, overflowCount, b) {
+
+function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
   _destroyChart('chart-price');
 
-  // Store for toggle re-render
+  // Store for toggle re-render (bayes bins are owned by loadAnalytics, not here)
   _lastPriceBuckets = buckets;
   _lastPriceValues  = values;
   _lastOverflowCount = overflowCount;
@@ -2905,18 +3026,39 @@ function renderPriceHist(buckets, values, overflowCount, b) {
   document.getElementById('an-price-sub').textContent =
     `$${b.min_price ?? '—'} – $${b.max_price ?? '—'} · avg $${b.avg_price ?? '—'}`;
 
-  // ── $20-binned histogram ─────────────────────────────────────────
-  const BIN_WIDTH = 10;
   const OVERFLOW_CEILING = 250;
-  const bins = {};
-  for (const v of values) {
-    if (v >= OVERFLOW_CEILING) continue;
-    const binStart = Math.floor(v / BIN_WIDTH) * BIN_WIDTH;
-    bins[binStart] = (bins[binStart] || 0) + 1;
-  }
-  const histMax = Math.max(...Object.values(bins), 1);
 
-  // ── Compute active KDE/distribution curves (button order) ────────
+  // ── Histogram bin data (fixed-width or Bayesian Blocks) ────────────
+  let histEntries, histMax, xCeil, tickStep;
+
+  if (bayesBins && bayesBins.length > 0) {
+    // Bayesian Blocks: variable-width bins from Python
+    histEntries = bayesBins;
+    histMax = Math.max(...bayesBins.map(b => b.count), 1);
+    xCeil = OVERFLOW_CEILING;
+    tickStep = 25;
+  } else {
+    // Fixed-width $10 bins
+    const BIN_WIDTH = 10;
+    const bins = {};
+    for (const v of values) {
+      if (v >= OVERFLOW_CEILING) continue;
+      const binStart = Math.floor(v / BIN_WIDTH) * BIN_WIDTH;
+      bins[binStart] = (bins[binStart] || 0) + 1;
+    }
+    histEntries = Object.entries(bins).map(([lo, count]) => ({ lo: parseInt(lo), hi: parseInt(lo) + BIN_WIDTH, count }));
+    histMax = Math.max(...Object.values(bins), 1);
+    let xCeilRaw = OVERFLOW_CEILING;
+    for (const curve of []) {
+      const max = curve.data?.[curve.data.length - 1]?.x ?? OVERFLOW_CEILING;
+      xCeilRaw = Math.max(xCeilRaw, max);
+    }
+    xCeil = Math.min(Math.ceil(xCeilRaw / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
+    tickStep = BIN_WIDTH;
+  }
+
+  // ── Compute x-axis ceiling from all active KDE curves ──────────────
+  let curveXCeil = OVERFLOW_CEILING;
   const activeCurves = [];
 
   if (_priceMethods.has('lognormal')) {
@@ -2961,21 +3103,18 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     }
   }
 
-  // ── Compute x-axis ceiling from all active curves ────────────────
-  let xCeil = OVERFLOW_CEILING;
   for (const curve of activeCurves) {
     const max = curve.data[curve.data.length - 1]?.x ?? OVERFLOW_CEILING;
-    xCeil = Math.max(xCeil, max);
+    curveXCeil = Math.max(curveXCeil, max);
   }
-  xCeil  = Math.min(Math.ceil(xCeil / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
+  xCeil = Math.min(Math.ceil(curveXCeil / tickStep) * tickStep, OVERFLOW_CEILING);
 
   // ── Build Chart.js datasets (legend order: Histogram, Log-Normal, Gaussian KDE, Log KDE) ─
   // Histogram data stored for custom rectangle drawing
-  const histEntries = Object.entries(bins).map(([lo, count]) => ({ lo: parseInt(lo), count }));
   const datasets = [
     {
       label: 'Histogram',
-      data: [],
+      data: histEntries.map(e => ({ x: (e.lo + e.hi) / 2, y: e.count })),
       backgroundColor: 'transparent',
       borderWidth: 0,
     },
@@ -2993,17 +3132,18 @@ function renderPriceHist(buckets, values, overflowCount, b) {
     })),
   ];
 
-  // ── Custom plugin: draw histogram bars with edges at clean bin boundaries ─
+  // ── Custom plugin: draw histogram bars (fixed or variable-width) ──
   const histBarPlugin = {
     id: 'histBars',
     afterDatasetsDraw: (chart) => {
+      if (chart.getDatasetMeta(0).hidden) return;
       const { ctx, chartArea, scales } = chart;
       const yTop = chartArea.top;
       const yBot = chartArea.bottom;
-      for (const { lo, count } of histEntries) {
-        const x0 = scales.x.getPixelForValue(lo);
-        const x1 = scales.x.getPixelForValue(lo + BIN_WIDTH);
-        const barH = (count / histMax) * (yBot - yTop);
+      for (const entry of histEntries) {
+        const x0 = scales.x.getPixelForValue(entry.lo);
+        const x1 = scales.x.getPixelForValue(entry.hi);
+        const barH = (entry.count / histMax) * (yBot - yTop);
         ctx.fillStyle = c.sage + '33';
         ctx.fillRect(x0, yBot - barH, x1 - x0, barH);
       }
@@ -3020,32 +3160,20 @@ function renderPriceHist(buckets, values, overflowCount, b) {
         plugins: {
           ..._baseOpts(c).plugins,
           legend: {
-            display: activeCurves.length > 0,
+            display: true,
             labels: {
               color: c.ghost, font: { family: "'DM Mono', monospace", size: 9 },
               boxWidth: 12, boxHeight: 2, padding: 8,
             }
           },
-          tooltip: {
-            ..._baseOpts(c).plugins.tooltip,
-            mode: 'index',
-            callbacks: {
-              title: () => '',
-              label: ctx => {
-                if (ctx.dataset.type === 'line')
-                  return ` ${ctx.dataset.label}: $${ctx.raw.x.toFixed(0)}`;
-                const lo = Math.floor(ctx.raw.x / BIN_WIDTH) * BIN_WIDTH;
-                return ` ${ctx.raw.y}  $${lo}–$${lo + BIN_WIDTH}`;
-              }
-            }
-          }
+          tooltip: { enabled: false },
         },
         scales: {
           x: {
             type: 'linear',
             offset: false,
             min: 0, max: xCeil,
-            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: BIN_WIDTH, callback: v => '$' + v, maxRotation: 90, minRotation: 90 },
+            ticks: { ..._baseOpts(c).scales.x.ticks, stepSize: tickStep, callback: v => '$' + v, maxRotation: 90, minRotation: 90 },
             grid: { color: c.rule + '44', offset: false },
             title: { display: true, text: 'Price ($)', color: c.ghost, font: { size: 10 } },
           },
@@ -3055,6 +3183,43 @@ function renderPriceHist(buckets, values, overflowCount, b) {
       plugins: [_markerPlugin(OVERFLOW_CEILING, c.accent + '88', overflowCount), histBarPlugin],
     }
   );
+
+  // ── Custom cursor-following tooltip for histogram bars ──
+  const _priceHistCanvas = document.getElementById('chart-price');
+  const _priceHistTooltip = document.getElementById('price-hist-tooltip');
+  function _priceHistMouseMove(e) {
+    const ch = _chartInstances['chart-price'];
+    if (!ch || !ch.scales.x) { _priceHistTooltip.style.display = 'none'; return; }
+    const rect = _priceHistCanvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const dataX = ch.scales.x.getValueForPixel(px);
+    if (dataX == null) { _priceHistTooltip.style.display = 'none'; return; }
+    let bin = null;
+    if (ch.getDatasetMeta(0).hidden) { _priceHistTooltip.style.display = 'none'; return; }
+    for (const b of histEntries) {
+      if (dataX >= b.lo && dataX < b.hi) { bin = b; break; }
+    }
+    if (!bin) { _priceHistTooltip.style.display = 'none'; return; }
+
+    // Y-coordinate check: tooltip only shows within the actual bar area
+    const yTop = ch.chartArea.top;
+    const yBot = ch.chartArea.bottom;
+    const barH = (bin.count / histMax) * (yBot - yTop);
+    const barTop = yBot - barH;
+    const py = e.clientY - rect.top;
+    if (py < barTop) { _priceHistTooltip.style.display = 'none'; return; }
+
+    _priceHistTooltip.style.display = 'block';
+    _priceHistTooltip.innerHTML = `<table style="border-collapse:collapse"><tr><td style="text-align:right;padding-right:6px;white-space:nowrap">Bin Edges:</td><td>[$${bin.lo}, $${bin.hi})</td></tr><tr><td style="text-align:right;padding-right:6px;white-space:nowrap">Count:</td><td>${bin.count}</td></tr></table>`;
+    let tx = e.clientX + 12, ty = e.clientY - _priceHistTooltip.offsetHeight - 8;
+    if (tx + _priceHistTooltip.offsetWidth > window.innerWidth - 8) tx = e.clientX - _priceHistTooltip.offsetWidth - 12;
+    if (ty < 8) ty = e.clientY + 16;
+    _priceHistTooltip.style.left = tx + 'px';
+    _priceHistTooltip.style.top = ty + 'px';
+  }
+  _priceHistCanvas.addEventListener('mousemove', _priceHistMouseMove);
+  _priceHistCanvas.addEventListener('mouseleave', () => { _priceHistTooltip.style.display = 'none'; });
+  _priceHistCanvas._priceHistHandler = _priceHistMouseMove;
 }
 
 // ── Cumulative growth ─────────────────────────────────────────────
@@ -3140,7 +3305,7 @@ function renderRuns(runs) {
         datasets: [
           { label: 'Total scraped', data: totData,
             backgroundColor: c.rule + '55', borderRadius: 2 },
-          { label: 'New', data: newData, backgroundColor: colors, borderRadius: 2, yAxisID: 'y1' },
+          { label: 'New', data: newData, backgroundColor: c.sage + 'cc', borderRadius: 2, yAxisID: 'y1' },
         ],
       },
       options: {
@@ -3244,9 +3409,17 @@ function esc(str) {
         <button class="an-btn active-lognormal" data-method="lognormal">Log-Normal</button>
         <button class="an-btn" data-method="gaussian">Gaussian KDE</button>
         <button class="an-btn" data-method="logKde">Log KDE</button>
+        <div class="an-bin-toggle-wrap">
+          <span>Histogram bin width:</span>
+          <div class="an-bin-toggle">
+            <input type="checkbox" id="an-bayes-checkbox">
+            <label for="an-bayes-checkbox"></label>
+          </div>
+        </div>
       </div>
       <div class="an-card__sub" id="an-price-sub"></div>
       <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>
+      <div id="price-hist-tooltip" style="display:none;position:fixed;pointer-events:none;z-index:1000;padding:4px 10px;background:#1a1a2e;color:#c8c8d0;font-family:'DM Mono',monospace;font-size:11px;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,0.3);white-space:pre-line;line-height:1.4;"></div>
     </div>
   </div>
 
@@ -3265,6 +3438,7 @@ function esc(str) {
   </div>
 </div>
 
+<script src="/viewer/kde.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </body>
 </html>

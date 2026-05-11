@@ -9,7 +9,7 @@ function gaussianKde(values, ceiling, bandwidth, nPoints = 200) {
   // Reflect overflow values at the ceiling to reduce boundary bias
   const reflected = values.flatMap(v => {
     const out = [v];
-    if (v >= ceiling) {
+    if (ceiling != null && v >= ceiling) {
       const mirror = 2 * ceiling - v;
       out.push(Math.max(0, mirror));
     }
@@ -19,8 +19,8 @@ function gaussianKde(values, ceiling, bandwidth, nPoints = 200) {
   const mean = reflected.reduce((s, v) => s + v, 0) / m;
   const std = Math.sqrt(reflected.reduce((s, v) => s + (v - mean) ** 2, 0) / (m - 1)) || 1;
   const h = bandwidth || 1.06 * std * Math.pow(n, -0.2);
-  const lo = Math.min(...values);
-  const hi = Math.max(...values);
+  const lo = values.reduce((a, b) => Math.min(a, b), Infinity);
+  const hi = values.reduce((a, b) => Math.max(a, b), -Infinity);
   const pad = (hi - lo) * 0.15 || 15;
   const xMin = Math.max(0, lo - pad);
   const xMax = hi + pad;
@@ -44,10 +44,18 @@ function logKdePoints(values, ceiling, bandwidth, nPoints = 200) {
   const n = positive.length;
   if (n === 0) return null;
   const logVals = positive.map(v => Math.log(v));
-  const logKde = gaussianKde(logVals, null, bandwidth, nPoints);
+  // Pass the ceiling in log-space so gaussianKde's boundary reflection fires
+  // correctly. Without this, ceiling=null coerces to 0 and every positive
+  // log-value triggers a spurious reflection, creating phantom density near x≈0.
+  const logCeiling = ceiling != null ? Math.log(ceiling) : null;
+  const logKde = gaussianKde(logVals, logCeiling, bandwidth, nPoints);
   if (!logKde) return null;
   const { points } = logKde;
-  const pointsOut = points.map(p => ({ x: Math.exp(p.x), y: p.y }));
+  // Apply the Jacobian of the log→linear transform (1/x) so density is
+  // expressed with respect to price (linear space), not log-price. Without
+  // this correction the curve's y-values are densities in log-space and will
+  // be misleadingly shaped when overlaid on a linear-axis histogram.
+  const pointsOut = points.map(p => ({ x: Math.exp(p.x), y: p.y / Math.exp(p.x) }));
   const valid = pointsOut.filter(p => p.x < (ceiling || 250));
   if (valid.length === 0) return null;
   return { points: valid, xMin: valid[0].x, xMax: valid[valid.length - 1].x };

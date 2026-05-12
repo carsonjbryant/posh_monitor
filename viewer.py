@@ -2348,6 +2348,7 @@ function focusNav(dir) {
     patch(item.listing_id, { reviewed: true });
   }
   renderFocus();
+  loadStats();
 }
 
 // Focus mode actions
@@ -2417,8 +2418,10 @@ function toggleMode(startIndex = 0) {
       patch(item.listing_id, { reviewed: true });
     }
     renderFocus();
+    loadStats();
   } else {
     renderGrid();
+    loadStats();
   }
 }
 
@@ -2435,6 +2438,7 @@ function openInFocus(id) {
       patch(item.listing_id, { reviewed: true });
     }
     renderFocus();
+    loadStats();
   } else {
     toggleMode(idx);
   }

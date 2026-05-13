@@ -26,10 +26,10 @@ SEARCH_URL = (
 )
 
 # ── Scraper Behaviour ──────────────────────────────────────────────────────────
-SCROLL_ITERATIONS   = 50        # Number of scroll steps per run (~8 listings each)
+SCROLL_ITERATIONS   = 20        # Number of scroll steps per run (~8 listings each)
 SCROLL_PAUSE_MS     = 5_000     # Milliseconds to wait between scrolls
 PAGE_LOAD_TIMEOUT   = 15_000    # ms — how long to wait for the listing selector
-HEADLESS            = True      # Set False to watch the browser during debugging
+HEADLESS            = False     # Set False to watch the browser during debugging
 JITTER_SECONDS      = (30, 120) # Random extra delay added between runs (min, max)
 
 # ── Scheduler ─────────────────────────────────────────────────────────────────
@@ -50,6 +50,10 @@ USER_AGENT = (
 # Max listings the backfill will attempt to fix per scrape cycle.
 # Keeps each run bounded — stragglers are caught on the next cycle.
 BACKFILL_LIMIT_PER_RUN = 50
+
+# Max times a listing is retried for backfill before being given up on.
+# After N empty backfill attempts the listing is excluded from future runs.
+BACKFILL_MAX_ATTEMPTS = 5
 
 # ── Recommender Settings ──────────────────────────────────────────────────────
 OLLAMA_MODEL       = "qwen3.5:9b"

@@ -71,6 +71,10 @@ def _ensure_review_columns():
             conn.execute("ALTER TABLE listings ADD COLUMN downvoted INTEGER DEFAULT 0")
         if "description" not in existing:
             conn.execute("ALTER TABLE listings ADD COLUMN description TEXT DEFAULT NULL")
+        if "backfill_attempts" not in existing:
+            conn.execute(
+                "ALTER TABLE listings ADD COLUMN backfill_attempts INTEGER DEFAULT 0"
+            )
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────────

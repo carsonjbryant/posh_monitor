@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS listings (
     local_image     TEXT,                          -- relative path inside data/images/
     scraped_at      TEXT NOT NULL,
     first_seen_at   TEXT NOT NULL,
-    description     TEXT
+    description     TEXT,
+    backfill_attempts INTEGER NOT NULL DEFAULT 0   -- count of failed backfill tries
 );
 """
 
@@ -52,7 +53,21 @@ def init_db() -> None:
     with _connect() as conn:
         conn.execute(_CREATE_LISTINGS_SQL)
         conn.execute(_CREATE_RUNS_SQL)
+    _ensure_backfill_columns()
     log.info("Database ready at %s", DB_PATH)
+
+
+def _ensure_backfill_columns() -> None:
+    """Add backfill columns to listings table if they don't already exist."""
+    with _connect() as conn:
+        existing = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(listings)").fetchall()
+        }
+        if "backfill_attempts" not in existing:
+            conn.execute(
+                "ALTER TABLE listings ADD COLUMN backfill_attempts INTEGER DEFAULT 0"
+            )
 
 
 def save_listings(listings: list[dict]) -> tuple[int, int]:

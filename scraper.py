@@ -8,6 +8,7 @@ import logging
 import random
 
 from playwright.async_api import async_playwright, TimeoutError as PWTimeout
+from playwright_stealth import Stealth
 
 from config import (
     SEARCH_URL,
@@ -19,16 +20,6 @@ from config import (
 )
 
 log = logging.getLogger(__name__)
-
-
-# ── Stealth init script ────────────────────────────────────────────────────────
-# Masks the most common Playwright/WebDriver fingerprint signals.
-_STEALTH_JS = """
-Object.defineProperty(navigator, 'webdriver', { get: () => false });
-Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3] });
-Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-window.chrome = { runtime: {} };
-"""
 
 
 async def fetch_search_html() -> str | None:
@@ -50,16 +41,41 @@ async def fetch_search_html() -> str | None:
             timezone_id="America/New_York",
         )
 
-        # Apply stealth patches before any page loads
-        await context.add_init_script(_STEALTH_JS)
+        # Apply stealth patches to the context before any page is created so
+        # that init scripts run on every page opened from this context.
+        # (2.x API: Stealth.apply_stealth_async takes a context, not a page.)
+        await Stealth().apply_stealth_async(context)
 
         page = await context.new_page()
 
         try:
             log.info("Navigating to search URL …")
-            await page.goto(SEARCH_URL, wait_until="networkidle", timeout=30_000)
+            # domcontentloaded is far more reliable than networkidle as the
+            # primary gate — Poshmark's ad/tracker requests can delay networkidle
+            # by many seconds even on a clean load.
+            await page.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=30_000)
 
-            # Wait for at least one listing tile to be present in the DOM
+            # Let network activity settle, but don't hard-fail if it never goes
+            # fully idle (e.g. long-polling or analytics requests).
+            try:
+                await page.wait_for_load_state("networkidle", timeout=10_000)
+            except PWTimeout:
+                log.warning("networkidle not reached — continuing anyway")
+
+            # Fast-fail if the page body is suspiciously empty, which is the
+            # fingerprint of a PerimeterX/HUMAN silent block.
+            body_text = await page.inner_text("body")
+            if len(body_text.strip()) < 100:
+                await page.screenshot(path="data/debug_blocked.png", full_page=True)
+                log.error(
+                    "Page body nearly empty (%d chars) — likely bot-blocked. "
+                    "Screenshot saved to data/debug_blocked.png.",
+                    len(body_text.strip()),
+                )
+                await browser.close()
+                return None
+
+            # Wait for at least one listing tile to be present in the DOM.
             await page.wait_for_selector(
                 "[data-et-prop-listing_id]",
                 timeout=PAGE_LOAD_TIMEOUT,
@@ -67,7 +83,11 @@ async def fetch_search_html() -> str | None:
             log.info("Listings detected in DOM — beginning scroll sequence")
 
         except PWTimeout:
-            log.error("Timed out waiting for listings to appear. Page may be blocked.")
+            await page.screenshot(path="data/debug_timeout.png", full_page=True)
+            log.error(
+                "Timed out waiting for listings to appear. "
+                "Screenshot saved to data/debug_timeout.png."
+            )
             await browser.close()
             return None
 
@@ -88,10 +108,10 @@ async def fetch_search_html() -> str | None:
         log.info("HTML captured — length %d chars", len(html))
 
         await browser.close()
-        
+
         # DEBUG save HTML
         with open("data/debug_html.html", "w", encoding="utf-8") as f:
             f.write(html)
         log.info("Wrote scraped HTML to file")
-        
+
         return html

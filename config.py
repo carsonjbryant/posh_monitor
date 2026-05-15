@@ -26,10 +26,10 @@ SEARCH_URL = (
 )
 
 # ── Scraper Behaviour ──────────────────────────────────────────────────────────
-SCROLL_ITERATIONS   = 20        # Number of scroll steps per run (~8 listings each)
+SCROLL_ITERATIONS   = 10        # Number of scroll steps per run (~8 listings each)
 SCROLL_PAUSE_MS     = 5_000     # Milliseconds to wait between scrolls
 PAGE_LOAD_TIMEOUT   = 15_000    # ms — how long to wait for the listing selector
-HEADLESS            = False     # Set False to watch the browser during debugging
+HEADLESS            = True     # Set False to watch the browser during debugging
 JITTER_SECONDS      = (30, 120) # Random extra delay added between runs (min, max)
 
 # ── Scheduler ─────────────────────────────────────────────────────────────────

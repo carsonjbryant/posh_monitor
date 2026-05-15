@@ -6,27 +6,29 @@ Kept intentionally thin — business logic stays in main.py.
 
 import logging
 import random
-import asyncio
+import time
 
-from apscheduler.schedulers.blocking import BlockingScheduler
+from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
 from config import SCRAPE_INTERVAL_HOURS, JITTER_SECONDS
 
 log = logging.getLogger(__name__)
 
+# Module-level instance so stop() can reach it from main.py's signal handler
+_scheduler = BackgroundScheduler(timezone="UTC")
+
 
 def start(scrape_fn) -> None:
     """
-    Start the blocking scheduler that calls `scrape_fn` every
-    SCRAPE_INTERVAL_HOURS hours, plus a random jitter.
+    Start the scheduler in a background thread, then keep the main thread
+    alive in a short sleep loop. The sleep loop is reliably interrupted by
+    Ctrl-C on Windows (unlike BlockingScheduler's threading.Event.wait()).
 
     `scrape_fn` must be a regular (non-async) callable; async
     execution is handled inside main.py via asyncio.run().
     """
-    scheduler = BlockingScheduler(timezone="UTC")
-
-    scheduler.add_job(
+    _scheduler.add_job(
         func=_with_jitter(scrape_fn),
         trigger=IntervalTrigger(hours=SCRAPE_INTERVAL_HOURS),
         id="poshmark_scrape",
@@ -37,16 +39,26 @@ def start(scrape_fn) -> None:
     )
 
     log.info(
-        "Scheduler started — running every %d hour(s) with %d–%d s jitter",
+        "Scheduler started — running every %d hour(s) with %d–%d s jitter. "
+        "Press Ctrl-C to stop.",
         SCRAPE_INTERVAL_HOURS,
         JITTER_SECONDS[0],
         JITTER_SECONDS[1],
     )
 
+    _scheduler.start()
+
     try:
-        scheduler.start()
+        while True:
+            time.sleep(1)           # short sleep — interrupted by Ctrl-C on Windows
     except (KeyboardInterrupt, SystemExit):
         log.info("Scheduler stopped by user")
+        _scheduler.shutdown(wait=False)
+
+
+def stop() -> None:
+    """Called by main.py's signal handler to tear down the scheduler."""
+    _scheduler.shutdown(wait=False)
 
 
 # ── Private helpers ────────────────────────────────────────────────────────────
@@ -56,7 +68,6 @@ def _with_jitter(fn):
     def wrapper():
         delay = random.uniform(*JITTER_SECONDS)
         log.info("Jitter delay: %.1f seconds before next scrape …", delay)
-        import time
         time.sleep(delay)
         fn()
     return wrapper

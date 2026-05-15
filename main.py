@@ -10,6 +10,7 @@ Usage:
 import argparse
 import asyncio
 import logging
+import signal
 import sys
 from datetime import datetime, timezone
 
@@ -31,6 +32,27 @@ logging.basicConfig(
     ],
 )
 log = logging.getLogger("main")
+
+
+# ── Signal handling ────────────────────────────────────────────────────────────
+
+def _install_signal_handlers() -> None:
+    """Register SIGINT/SIGTERM handlers for clean Ctrl-C shutdown.
+
+    SIGTERM is skipped on Windows — it is not a supported signal there and
+    calling signal.signal(SIGTERM) raises OSError.
+    """
+
+    def _handle(signum, frame):
+        sig_name = signal.Signals(signum).name
+        log.info("Received %s — shutting down …", sig_name)
+        # scheduler.py's sleep loop catches KeyboardInterrupt/SystemExit and
+        # calls _scheduler.shutdown() itself; sys.exit() triggers that path.
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _handle)
+    if sys.platform != "win32":
+        signal.signal(signal.SIGTERM, _handle)
 
 
 # ── Core scrape job ────────────────────────────────────────────────────────────
@@ -111,12 +133,14 @@ def main() -> None:
 
     elif args.schedule:
         log.info("Starting scheduler only (no immediate scrape)")
+        _install_signal_handlers()
         sched.start(run_scrape)
 
     else:
         # Default: run immediately, then hand off to scheduler
         log.info("Running immediate scrape, then starting scheduler …")
         run_scrape()
+        _install_signal_handlers()
         sched.start(run_scrape)
 
 

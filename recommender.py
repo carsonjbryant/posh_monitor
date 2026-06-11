@@ -28,9 +28,11 @@ import logging
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 
 import ollama
+from PIL import Image
 
 from config import (
     DB_PATH, DATA_DIR, IMAGE_DIR, OLLAMA_MODEL,
@@ -113,13 +115,24 @@ def _ensure_score_columns() -> None:
 # ── Image helpers ──────────────────────────────────────────────────────────────
 
 def _load_image_b64(local_image: str | None) -> str | None:
-    """Load a local image file and return it as a base64 string, or None."""
+    """Load a local image file and return it as a base64 string, or None.
+
+    WebP files are converted to PNG in-memory because the Ollama API's
+    base64 image transport does not support WebP reliably.
+    """
     if not local_image:
         return None
     path = IMAGE_DIR / local_image
     if not path.exists():
         return None
     try:
+        if local_image.lower().endswith(".webp"):
+            img = Image.open(path)
+            if img.mode not in ("RGB", "RGBA"):
+                img = img.convert("RGB")
+            buf = BytesIO()
+            img.save(buf, format="PNG")
+            return base64.b64encode(buf.getvalue()).decode("utf-8")
         return base64.b64encode(path.read_bytes()).decode("utf-8")
     except Exception as exc:
         log.warning("Could not load image %s: %s", local_image, exc)

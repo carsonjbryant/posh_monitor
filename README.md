@@ -197,6 +197,17 @@ This profile is cached in `data/taste_profile.json` and rebuilt automatically wh
 
 Every unscored listing is scored (0-10) against the profile. The score and a one-sentence reason are stored in the database. Listings scoring at or above `RECOMMEND_THRESHOLD` (default: 7) are highlighted as recommended.
 
+### How Downvoting Affects Scoring
+
+Downvoted listings serve as **negative examples** in your taste profile. When the Ollama model builds your profile, it analyzes both your saved listings (what you like) and your downvoted listings (what you dislike) to learn the contrast. This makes the profile more precise:
+
+- **Brands/styles you avoid** — downvoted listings populate `avoided_brands` and `avoided_styles` in the profile
+- **Price sensitivity** — if you downvote expensive items, the model infers a price ceiling
+- **Condition preferences** — downvoting used items teaches the model you prefer NWT
+- **Pattern/color aversions** — repeated downvotes on certain patterns or colors strengthen avoidance signals
+
+**Tip:** Downvote liberally. Even 3-5 downvotes significantly improve profile accuracy by giving the model something to contrast against your saved listings.
+
 **What influences scores:**
 - Brands matching your preferences/avoidances
 - Price relative to your ceiling

@@ -46,8 +46,8 @@ def _install_signal_handlers() -> None:
     def _handle(signum, frame):
         sig_name = signal.Signals(signum).name
         log.info("Received %s — shutting down …", sig_name)
-        # scheduler.py's sleep loop catches KeyboardInterrupt/SystemExit and
-        # calls _scheduler.shutdown() itself; sys.exit() triggers that path.
+        # Ask the scheduler to shut down cleanly, then exit the main thread.
+        sched.stop()
         sys.exit(0)
 
     signal.signal(signal.SIGINT, _handle)
@@ -127,20 +127,21 @@ def main() -> None:
     # Always initialise the DB first
     storage.init_db()
 
+    # Install signal handlers in all modes so Ctrl-C is graceful
+    _install_signal_handlers()
+
     if args.once:
         log.info("Running single scrape (--once mode)")
         run_scrape()
 
     elif args.schedule:
         log.info("Starting scheduler only (no immediate scrape)")
-        _install_signal_handlers()
         sched.start(run_scrape)
 
     else:
         # Default: run immediately, then hand off to scheduler
         log.info("Running immediate scrape, then starting scheduler …")
         run_scrape()
-        _install_signal_handlers()
         sched.start(run_scrape)
 
 

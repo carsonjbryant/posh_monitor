@@ -74,38 +74,36 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
     """
     Persist a batch of parsed listing dicts.
 
-    - Skips listings already present (deduplication via PRIMARY KEY).
-    - Downloads images for new listings if DOWNLOAD_IMAGES is True.
+    - Inserts new listings; patches missing fields on existing ones.
+    - Downloads images only for truly new listings if DOWNLOAD_IMAGES is True.
 
     Returns (new_count, total_count).
     """
-    new_count = 0
+    if not listings:
+        log.info("No listings to save")
+        return 0, 0
 
     with _connect() as conn:
+        # Batch existence check — one query instead of N
+        all_ids = [item["listing_id"] for item in listings]
+        existing_ids = {
+            row[0] for row in conn.execute(
+                "SELECT listing_id FROM listings WHERE listing_id IN (" 
+                + ",".join("?" * len(all_ids)) + ")",
+                all_ids,
+            ).fetchall()
+        }
+
+        new_count = 0
         for item in listings:
-            if _already_exists(conn, item["listing_id"]):
-                continue
+            listing_id = item["listing_id"]
+            is_new = listing_id not in existing_ids
 
-            # Download image before inserting the row
+            # Download image only for truly new listings
             local_image = None
-            if DOWNLOAD_IMAGES and item.get("image_url"):
-                local_image = _download_image(item["listing_id"], item["image_url"])
+            if DOWNLOAD_IMAGES and item.get("image_url") and is_new:
+                local_image = _download_image(listing_id, item["image_url"])
 
-            # conn.execute(
-            #     """
-            #     INSERT OR IGNORE INTO listings
-            #         (listing_id, lister_id, title, price, size,
-            #          is_nwt, title_says_nwt, post_url,
-            #          image_url, local_image, scraped_at, first_seen_at)
-            #     VALUES
-            #         (:listing_id, :lister_id, :title, :price, :size,
-            #          :is_nwt, :title_says_nwt, :post_url,
-            #          :image_url, :local_image, :scraped_at, :scraped_at)
-            #     """,
-            #     {**item, "local_image": local_image},
-            # )
-            
-            # Replace INSERT OR IGNORE with an upsert that patches incomplete rows
             conn.execute(
                 """
                 INSERT INTO listings
@@ -131,7 +129,8 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
                 """,
                 {**item, "local_image": local_image},
             )
-            new_count += 1
+            if is_new:
+                new_count += 1
 
     log.info("Saved %d new listings (%d total in batch)", new_count, len(listings))
     return new_count, len(listings)
@@ -180,11 +179,7 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def _already_exists(conn: sqlite3.Connection, listing_id: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM listings WHERE listing_id = ?", (listing_id,)
-    ).fetchone()
-    return row is not None
+
 
 
 def _download_image(listing_id: str, url: str) -> str | None:

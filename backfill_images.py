@@ -167,7 +167,7 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
 
-   # Fetch all listings missing ANY recoverable field, not yet at max attempts
+    # Fetch all listings missing ANY recoverable field, not yet at max attempts
     rows = conn.execute(
         """
         SELECT listing_id, title, price, post_url, image_url, local_image, description, backfill_attempts
@@ -203,14 +203,14 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
 
             log.info("[%d/%d] Processing %s (backfill attempt %d/%d)", i, len(rows), listing_id, row["backfill_attempts"] + 1, BACKFILL_MAX_ATTEMPTS)
 
+            page = await browser.new_page()
             try:
-                page = await browser.new_page()
                 await page.goto(detail_url, wait_until="networkidle", timeout=20_000)
                 html = await page.content()
-                await page.close()
             except Exception as exc:
                 log.error("  ✗ Failed to load page: %s", exc)
-                continue
+            finally:
+                await page.close()
 
             # Extract all fields from the detail page
             extracted = extract_all_fields(html, listing_id)

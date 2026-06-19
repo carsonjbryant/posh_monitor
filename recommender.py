@@ -477,70 +477,71 @@ def score_listings(
     scored = 0
     skipped = 0
 
-    for i, item in enumerate(listings, 1):
-        if progress_cb:
-            progress_cb(i, len(listings))
+    # Reuse one Ollama client and one DB connection for the entire run
+    client = ollama.Client(timeout=SCORING_TIMEOUT_S)
+    with _connect() as conn:
+        for i, item in enumerate(listings, 1):
+            if progress_cb:
+                progress_cb(i, len(listings))
 
-        price_str = _fmt_price(item["price"]) if item["price"] else "unknown"
-        desc = _truncate_desc(item.get("description"))
-        user_text = SCORE_USER.format(
-            profile_json    = profile_json,
-            reference_notes = notes_section,
-            title           = item["title"] or "(no title)",
-            price           = price_str,
-            size            = item["size"] or "unknown",
-            is_nwt          = "Yes" if item["is_nwt"] else "No",
-            description     = desc,
-        )
-
-        message = {"role": "user", "content": user_text}
-
-        # Attach image if available
-        b64 = _load_image_b64(item["local_image"])
-        if b64:
-            message["images"] = [b64]
-
-        try:
-            client = ollama.Client(timeout=SCORING_TIMEOUT_S)
-            response = client.chat(
-                model=OLLAMA_MODEL,
-                messages=[
-                    {"role": "system", "content": SCORE_SYSTEM},
-                    message,
-                ],
-                options={"temperature": 0.1},
-                think=False,
+            price_str = _fmt_price(item["price"]) if item["price"] else "unknown"
+            desc = _truncate_desc(item.get("description"))
+            user_text = SCORE_USER.format(
+                profile_json    = profile_json,
+                reference_notes = notes_section,
+                title           = item["title"] or "(no title)",
+                price           = price_str,
+                size            = item["size"] or "unknown",
+                is_nwt          = "Yes" if item["is_nwt"] else "No",
+                description     = desc,
             )
-            raw = _strip_json_fences(response["message"]["content"])
 
-            result = json.loads(raw)
-            score  = float(result["score"])
-            reason = str(result.get("reason", ""))
+            message = {"role": "user", "content": user_text}
 
-        except json.JSONDecodeError as exc:
-            log.warning("Invalid JSON for listing %s: %s", item["listing_id"], exc)
-            skipped += 1
-            continue
-        except Exception as exc:
-            log.error("Ollama error scoring %s: %s", item["listing_id"], exc)
-            skipped += 1
-            continue
+            # Attach image if available
+            b64 = _load_image_b64(item["local_image"])
+            if b64:
+                message["images"] = [b64]
 
-        # Write score to DB
-        with _connect() as conn:
+            try:
+                response = client.chat(
+                    model=OLLAMA_MODEL,
+                    messages=[
+                        {"role": "system", "content": SCORE_SYSTEM},
+                        message,
+                    ],
+                    options={"temperature": 0.1},
+                    think=False,
+                )
+                raw = _strip_json_fences(response["message"]["content"])
+
+                result = json.loads(raw)
+                score  = float(result["score"])
+                reason = str(result.get("reason", ""))
+
+            except json.JSONDecodeError as exc:
+                log.warning("Invalid JSON for listing %s: %s", item["listing_id"], exc)
+                skipped += 1
+                continue
+            except Exception as exc:
+                log.error("Ollama error scoring %s: %s", item["listing_id"], exc)
+                skipped += 1
+                continue
+
+            # Write score to DB (single connection, no per-iteration open/close)
             conn.execute(
                 "UPDATE listings SET score = ?, score_reason = ? WHERE listing_id = ?",
                 (score, reason, item["listing_id"]),
             )
 
-        log.info(
-            "  [%d/%d] %s → %.0f/10  %s",
-            i, len(listings),
-            item["listing_id"],
-            score,
-            reason[:60],
-        )
-        scored += 1
+            log.info(
+                "  [%d/%d] %s → %.0f/10  %s",
+                i, len(listings),
+                item["listing_id"],
+                score,
+                reason[:60],
+            )
+            scored += 1
 
     log.info("Scoring complete — %d scored, %d skipped", scored, skipped)
 

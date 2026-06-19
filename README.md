@@ -47,6 +47,10 @@ main.py (entrypoint + scheduler)
  ├── backfill_images.py — Recover missing fields from detail pages
  └── recommender.py     — Ollama-based taste profile + scoring
                           └── viewer.py (Flask web UI, triggers recommender)
+                             ├── routes/      — Flask blueprints (listings, analytics, posh, recommender)
+                             ├── templates/   — HTML template
+                             ├── static/      — CSS + JS modules
+                             └── viewer_shared.py — shared state and DB helpers
 ```
 
 ---
@@ -252,6 +256,7 @@ python viewer.py --port 5001 --host 0.0.0.0
 | `O` | Open listing on Poshmark |
 | `F` | Toggle between grid and focus mode |
 | `Esc` | Return to grid mode |
+| `Enter` | Apply filters (when typing in the filter bar) |
 
 ### Running the Recommender from CLI
 

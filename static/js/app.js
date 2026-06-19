@@ -22,6 +22,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   setInterval(loadStats, 120_000);
   setInterval(checkSession, 5 * 60_000);  // re-check session every 5 min
+
+  // Press Enter inside the filter bar to apply filters
+  document.getElementById('masthead').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      loadListings();
+    }
+  });
 });
 
 // ══════════════════════════════════════════════════════════════════

@@ -25,7 +25,7 @@ import sqlite3
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from config import DB_PATH
+from config import DB_PATH, BACKFILL_MAX_ATTEMPTS
 from storage import _download_image
 
 logging.basicConfig(
@@ -167,19 +167,23 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
 
-    # Fetch all listings missing ANY recoverable field
+    # Fetch all listings missing ANY recoverable field, not yet at max attempts
     rows = conn.execute(
         """
-        SELECT listing_id, title, price, post_url, image_url, local_image, description
+        SELECT listing_id, title, price, post_url, image_url, local_image, description, backfill_attempts
           FROM listings
-         WHERE (local_image IS NULL OR local_image = '')
-            OR (image_url  IS NULL OR image_url  = '')
-            OR (title      IS NULL OR title      = '')
-            OR (price      IS NULL)
-            OR (post_url   IS NULL OR post_url   = '')
-            OR (description IS NULL OR description = '')
-         ORDER BY scraped_at DESC
-        """
+          WHERE (
+                (local_image IS NULL OR local_image = '')
+                OR (image_url  IS NULL OR image_url  = '')
+                OR (title      IS NULL OR title      = '')
+                OR (price      IS NULL)
+                OR (post_url   IS NULL OR post_url   = '')
+                OR (description IS NULL OR description = '')
+              )
+          AND backfill_attempts < ?
+          ORDER BY scraped_at DESC
+        """,
+        (BACKFILL_MAX_ATTEMPTS,),
     ).fetchall()
 
     if limit:
@@ -197,16 +201,23 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
             # Always construct the detail URL from the listing_id
             detail_url = f"https://poshmark.com/listing/{listing_id}"
 
-            log.info("[%d/%d] Processing %s", i, len(rows), listing_id)
+            log.info("[%d/%d] Processing %s (backfill attempt %d/%d)", i, len(rows), listing_id, row["backfill_attempts"] + 1, BACKFILL_MAX_ATTEMPTS)
 
+            page = await browser.new_page()
             try:
-                page = await browser.new_page()
                 await page.goto(detail_url, wait_until="networkidle", timeout=20_000)
                 html = await page.content()
-                await page.close()
             except Exception as exc:
                 log.error("  ✗ Failed to load page: %s", exc)
+                # Page load failed — don't count this as a backfill attempt.
+                # The listing didn't get a fair shot.
                 continue
+            finally:
+                await page.close()
+
+            # Count this as a genuine attempt — we successfully loaded the page
+            # and tried to recover data, regardless of whether anything was found.
+            new_attempts = row["backfill_attempts"] + 1
 
             # Extract all fields from the detail page
             extracted = extract_all_fields(html, listing_id)
@@ -248,18 +259,27 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
                     log.info("  [dry-run] would download image from %s", effective_image_url)
 
             if not updates:
-                log.info("  — nothing recoverable on this page")
+                if new_attempts >= BACKFILL_MAX_ATTEMPTS:
+                    log.info("  — nothing recoverable on this page (%d/%d backfills attempted, giving up)", new_attempts, BACKFILL_MAX_ATTEMPTS)
+                else:
+                    log.info("  — nothing recoverable on this page (%d/%d backfills attempted)", new_attempts, BACKFILL_MAX_ATTEMPTS)
+                if not dry_run:
+                    conn.execute(
+                        "UPDATE listings SET backfill_attempts = ? WHERE listing_id = ?",
+                        (new_attempts, listing_id),
+                    )
+                    conn.commit()
                 continue
 
             if dry_run:
                 log.info("  [dry-run] would update: %s", list(updates.keys()))
                 continue
 
-            # Write updates to DB
-            set_clause = ", ".join(f"{k} = ?" for k in updates)
+            # Write updates to DB (always bump backfill_attempts, even on success)
+            set_clause = ", ".join(f"{k} = ?" for k in updates) + ", backfill_attempts = ?"
             conn.execute(
                 f"UPDATE listings SET {set_clause} WHERE listing_id = ?",
-                [*updates.values(), listing_id],
+                [*updates.values(), new_attempts, listing_id],
             )
             conn.commit()
             log.info("  ✓ Updated %d field(s)", len(updates))

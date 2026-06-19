@@ -23,6 +23,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template_string, request, send_from_directory
 
 from config import DB_PATH, IMAGE_DIR, DATA_DIR, RECOMMEND_THRESHOLD
+from storage import init_db
 from bayesian_blocks import bayesian_blocks_log_transform
 
 SESSION_FILE = DATA_DIR / "posh_session.json"
@@ -250,12 +251,22 @@ def api_analytics():
             # Filter to [0, CEILING] range
             edges = [e for e in edges if 0 <= e <= BUCKET_CEILING]
             if len(edges) >= 2:
-                # Count values per bin
+                # Count values per bin using bisect (O(n log m) vs O(n*m))
+                from bisect import bisect_left, bisect_right
                 bayes_bins = []
-                for i in range(len(edges) - 1):
+                num_edges = len(edges)
+                for i in range(num_edges - 1):
                     lo, hi = edges[i], edges[i + 1]
-                    is_last = (i == len(edges) - 2)
-                    count = sum(1 for p in prices if lo <= p < hi or (is_last and p == hi))
+                    is_last = (i == num_edges - 2)
+                    if is_last:
+                        # Last bin is inclusive on both ends: [lo, hi]
+                        left = bisect_left(prices, lo)
+                        right = bisect_right(prices, hi)
+                    else:
+                        # Middle bins: [lo, hi)
+                        left = bisect_left(prices, lo)
+                        right = bisect_left(prices, hi)
+                    count = right - left
                     if count > 0:
                         bayes_bins.append({"lo": round(lo, 2), "hi": round(hi, 2), "count": count})
 
@@ -315,11 +326,16 @@ def api_analytics():
 
 @app.route("/api/review/<listing_id>", methods=["POST"])
 def api_review(listing_id):
-    data = request.get_json()
+    # Whitelist — only these column names are allowed
+    ALLOWED_FIELDS = {"reviewed", "interested", "notes"}
+    data = request.get_json() or {}
     fields = {}
     if "reviewed"   in data: fields["reviewed"]   = int(bool(data["reviewed"]))
     if "interested" in data: fields["interested"] = int(bool(data["interested"]))
     if "notes"      in data: fields["notes"]       = str(data["notes"])
+
+    # Defensive: strip any keys not in the whitelist (shouldn't happen, but be safe)
+    fields = {k: v for k, v in fields.items() if k in ALLOWED_FIELDS}
 
     if not fields:
         return jsonify({"error": "No valid fields"}), 400
@@ -347,17 +363,17 @@ def api_mark_all_seen():
 def api_downvote(listing_id):
     """Toggle the downvoted flag for a listing."""
     data = request.get_json(silent=True) or {}
-    # Accept explicit value or toggle current state
-    if "downvoted" in data:
-        new_val = int(bool(data["downvoted"]))
-    else:
-        with _connect() as conn:
+
+    with _connect() as conn:
+        # Accept explicit value or toggle current state
+        if "downvoted" in data:
+            new_val = int(bool(data["downvoted"]))
+        else:
             row = conn.execute(
                 "SELECT downvoted FROM listings WHERE listing_id = ?", (listing_id,)
             ).fetchone()
-        new_val = 0 if (row and row["downvoted"]) else 1
+            new_val = 0 if (row and row["downvoted"]) else 1
 
-    with _connect() as conn:
         conn.execute(
             "UPDATE listings SET downvoted = ? WHERE listing_id = ?",
             (new_val, listing_id),
@@ -451,75 +467,73 @@ async def _playwright_save(post_url: str) -> dict:
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
-        context = await browser.new_context(
-            storage_state=session_state,
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
-            ),
-            locale="en-US",
-        )
-
-        page = await context.new_page()
-
         try:
-            await page.goto(post_url, wait_until="networkidle", timeout=20_000)
-        except PWTimeout:
+            context = await browser.new_context(
+                storage_state=session_state,
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0.0.0 Safari/537.36"
+                ),
+                locale="en-US",
+            )
+
+            page = await context.new_page()
+
+            try:
+                await page.goto(post_url, wait_until="networkidle", timeout=20_000)
+            except PWTimeout:
+                return {"ok": False, "status": "error", "message": "Page load timed out."}
+
+            # ── Check login state ──────────────────────────────────────────────
+            # Poshmark shows a login modal or redirects if the session expired.
+            # A reliable signal is the presence of the user avatar / account menu.
+            is_logged_in = await page.locator("[data-et-name='profile_picture']").count() > 0
+            if not is_logged_in:
+                # Try a secondary signal — the nav bar account link
+                is_logged_in = await page.locator("a[href*='/closet/']").count() > 0
+
+            if not is_logged_in:
+                return {
+                    "ok": False,
+                    "status": "login_required",
+                    "message": "Session has expired. Run posh_login.py to re-authenticate.",
+                }
+
+            # ── Find the like/save button ──────────────────────────────────────
+            # Poshmark uses a heart/like icon. Several selectors to try in priority order.
+            like_selectors = [
+                "[data-et-name='like']",
+                ".like-v2",
+                "[aria-label='Like']",
+                ".social-action-bar__action--like",
+            ]
+
+            like_btn = None
+            for sel in like_selectors:
+                loc = page.locator(sel).first
+                if await loc.count() > 0:
+                    like_btn = loc
+                    break
+
+            if like_btn is None:
+                return {"ok": False, "status": "error", "message": "Could not find like button on page."}
+
+            # ── Check if already liked ─────────────────────────────────────────
+            # When already liked, the button typically has an 'active' or 'liked' class
+            classes = await like_btn.get_attribute("class") or ""
+            if "active" in classes or "liked" in classes or "like-v2--liked" in classes:
+                return {"ok": True, "status": "already_saved", "message": "Already saved on Poshmark."}
+
+            # ── Click it ───────────────────────────────────────────────────────
+            # Small random delay to appear more human
+            await page.wait_for_timeout(random.randint(400, 900))
+            await like_btn.click()
+            # Brief wait to let the action register before closing
+            await page.wait_for_timeout(random.randint(600, 1200))
+
+        finally:
             await browser.close()
-            return {"ok": False, "status": "error", "message": "Page load timed out."}
-
-        # ── Check login state ──────────────────────────────────────────────────
-        # Poshmark shows a login modal or redirects if the session expired.
-        # A reliable signal is the presence of the user avatar / account menu.
-        is_logged_in = await page.locator("[data-et-name='profile_picture']").count() > 0
-        if not is_logged_in:
-            # Try a secondary signal — the nav bar account link
-            is_logged_in = await page.locator("a[href*='/closet/']").count() > 0
-
-        if not is_logged_in:
-            await browser.close()
-            return {
-                "ok": False,
-                "status": "login_required",
-                "message": "Session has expired. Run posh_login.py to re-authenticate.",
-            }
-
-        # ── Find the like/save button ──────────────────────────────────────────
-        # Poshmark uses a heart/like icon. Several selectors to try in priority order.
-        like_selectors = [
-            "[data-et-name='like']",
-            ".like-v2",
-            "[aria-label='Like']",
-            ".social-action-bar__action--like",
-        ]
-
-        like_btn = None
-        for sel in like_selectors:
-            loc = page.locator(sel).first
-            if await loc.count() > 0:
-                like_btn = loc
-                break
-
-        if like_btn is None:
-            await browser.close()
-            return {"ok": False, "status": "error", "message": "Could not find like button on page."}
-
-        # ── Check if already liked ─────────────────────────────────────────────
-        # When already liked, the button typically has an 'active' or 'liked' class
-        classes = await like_btn.get_attribute("class") or ""
-        if "active" in classes or "liked" in classes or "like-v2--liked" in classes:
-            await browser.close()
-            return {"ok": True, "status": "already_saved", "message": "Already saved on Poshmark."}
-
-        # ── Click it ───────────────────────────────────────────────────────────
-        # Small random delay to appear more human
-        await page.wait_for_timeout(random.randint(400, 900))
-        await like_btn.click()
-        # Brief wait to let the action register before closing
-        await page.wait_for_timeout(random.randint(600, 1200))
-
-        await browser.close()
 
     return {"ok": True, "status": "saved", "message": "Saved to Poshmark account."}
 
@@ -2203,15 +2217,18 @@ function buildCard(item, i) {
 
   if (i === 0) console.log('[POSH] First listing raw data:', item);
 
+  // Escape listing_id for safe embedding in JS strings and HTML attributes
+  const id = esc(item.listing_id);
+
   const imgSrc  = item.local_image ? `/images/${item.local_image}` : (item.image_url || '');
   const dateStr = item.scraped_at ? new Date(item.scraped_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '';
   const price   = (item.price !== null && item.price !== undefined) ? `$${Number(item.price).toFixed(0)}` : 'No price';
   const title   = item.title || '(No title)';
 
   el.innerHTML = `
-    <a class="card__image-wrap" href="/?listing=${item.listing_id}&mode=focus" target="_blank" rel="noopener noreferrer"
+    <a class="card__image-wrap" href="/?listing=${id}&mode=focus" target="_blank" rel="noopener noreferrer"
        title="Middle-click or right-click to open in new tab"
-       onclick="if(!event.ctrlKey && !event.metaKey && event.button===0){ openInFocus('${item.listing_id}'); return false; }">
+       onclick="if(!event.ctrlKey && !event.metaKey && event.button===0){ openInFocus('${id}'); return false; }">
       ${imgSrc ? `<img src="${imgSrc}" alt="${esc(title)}" loading="lazy">` : `<div class="card__image-placeholder">NO IMAGE</div>`}
       <div class="card__badges">
         ${item.is_nwt     ? `<span class="badge badge--nwt">NWT</span>` : ''}
@@ -2230,13 +2247,13 @@ function buildCard(item, i) {
       <div class="card__date">${dateStr}</div>
     </div>
     <div class="card__notes">
-      <textarea placeholder="Notes…" onchange="saveNote('${item.listing_id}', this.value)">${esc(item.notes || '')}</textarea>
+      <textarea placeholder="Notes…" onchange="saveNote('${id}', this.value)">${esc(item.notes || '')}</textarea>
     </div>
     <div class="card__actions">
-      <button class="${item.reviewed  ? 'active-reviewed' : ''}" onclick="toggleReviewed('${item.listing_id}', this)">${item.reviewed ? '✓ Seen' : 'Mark seen'}</button>
-      <button class="${item.interested? 'active-interest' : ''}" onclick="toggleInterested('${item.listing_id}', this)">${item.interested ? '★ Saved' : '☆ Save'}</button>
-      <button class="${item.downvoted  ? 'active-downvote' : ''}" onclick="toggleDownvote('${item.listing_id}', this)">${item.downvoted ? '✕ Down' : '✕'}</button>
-      <button onclick="openListing('${item.listing_id}')">Open ↗</button>
+      <button class="${item.reviewed  ? 'active-reviewed' : ''}" onclick="toggleReviewed('${id}', this)">${item.reviewed ? '✓ Seen' : 'Mark seen'}</button>
+      <button class="${item.interested? 'active-interest' : ''}" onclick="toggleInterested('${id}', this)">${item.interested ? '★ Saved' : '☆ Save'}</button>
+      <button class="${item.downvoted  ? 'active-downvote' : ''}" onclick="toggleDownvote('${id}', this)">${item.downvoted ? '✕ Down' : '✕'}</button>
+      <button onclick="openListing('${id}')">Open ↗</button>
     </div>`;
   return el;
 }
@@ -3451,7 +3468,8 @@ function esc(str) {
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
 def main():
-    _ensure_review_columns()
+    init_db()          # ensures base schema + backfill_attempts column
+    _ensure_review_columns()  # viewer-specific columns (reviewed, interested, …)
 
     parser = argparse.ArgumentParser(description="Poshmark Monitor — Viewer")
     parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")

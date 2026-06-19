@@ -21,8 +21,8 @@ def bayesian_blocks(t):
     """
     t = sorted(t)
     N = len(t)
-    if N == 0:
-        return []
+    if N < 2:
+        return []  # Need at least 2 points to define a bin
 
     # ncp_prior ("number of change points prior") is the penalty subtracted from
     # each candidate partition's fitness score. It controls the tradeoff between
@@ -108,11 +108,13 @@ def bayesian_blocks_log_transform(prices, min_width=3.0):
     # Map edges back to price-space
     price_edges = [math.exp(e) for e in log_edges]
 
-    # Merge bins narrower than min_width, always preserving the final edge
+    # Merge bins narrower than min_width, preserving first and final edges
     merged = [price_edges[0]]
-    for e in price_edges[1:-1]:
+    for e in price_edges[1:]:
         if e - merged[-1] >= min_width:
             merged.append(e)
-    merged.append(price_edges[-1])
+    # If the last edge was merged away (too close to previous), preserve it
+    if merged[-1] != price_edges[-1]:
+        merged.append(price_edges[-1])
 
     return [round(e, 2) for e in merged]

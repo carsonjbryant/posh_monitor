@@ -193,7 +193,7 @@ def api_stats():
             "SELECT COUNT(*) FROM listings WHERE score IS NULL"
         ).fetchone()[0]
         last_run = conn.execute(
-            "SELECT finished_at, status FROM scrape_runs ORDER BY id DESC LIMIT 1"
+            "SELECT COALESCE(finished_at, started_at) AS finished_at, status FROM scrape_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
 
     return jsonify({

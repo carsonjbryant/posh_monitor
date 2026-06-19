@@ -26,16 +26,29 @@ function toggleAnalytics() {
 }
 
 async function loadAnalytics() {
+  console.time('loadAnalytics total');
   // Always fetch bayes=1 so adaptive bins are pre-cached — toggle never needs a re-fetch
   const r    = await fetch('/api/analytics?bayes=1');
   const data = await r.json();
+  console.timeLog('loadAnalytics total', 'fetch done');
   _lastBayesBins = data.bayes_bins ?? null;   // cache once; never wiped by re-renders
+  console.time('renderSummary');
   renderSummary(data.breakdown);
+  console.timeEnd('renderSummary');
+  console.time('renderScoreHist');
   renderScoreHist(data.score_hist, data.breakdown);
+  console.timeEnd('renderScoreHist');
+  console.time('renderPriceHist');
   renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown,
                   _useBayesBlocks ? _lastBayesBins : null);
+  console.timeEnd('renderPriceHist');
+  console.time('renderGrowth');
   renderGrowth(data.cumulative);
+  console.timeEnd('renderGrowth');
+  console.time('renderRuns');
   renderRuns(data.runs);
+  console.timeEnd('renderRuns');
+  console.timeEnd('loadAnalytics total');
 }
 
 // ── Chart.js shared defaults ───────────────────────────────────────

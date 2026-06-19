@@ -1,11 +1,33 @@
 """Analytics API routes (stats + charts data)."""
 
+import time
+from threading import Lock
+
 from flask import Blueprint, jsonify, request
 
 from bayesian_blocks import bayesian_blocks_log_transform
 from viewer_shared import _connect
 
 analytics_bp = Blueprint("analytics", __name__)
+
+# ── Bayesian Blocks cache ──────────────────────────────────────────────────────
+# Price distribution changes slowly (new listings every 4h). Cache the adaptive
+# bins and recompute only after SCRAPE_INTERVAL_HOURS (default 4h) elapses.
+from config import SCRAPE_INTERVAL_HOURS
+_BAYES_CACHE_TTL = SCRAPE_INTERVAL_HOURS * 3600  # seconds
+_bayes_cache = {"bins": None, "computed_at": 0.0}
+_bayes_lock = Lock()  # protect concurrent recomputation
+
+
+def _get_cached_bayes_bins(prices: list[float]) -> list[float]:
+    """Return cached bins or compute fresh if TTL expired."""
+    with _bayes_lock:
+        if time.time() - _bayes_cache["computed_at"] < _BAYES_CACHE_TTL:
+            return _bayes_cache["bins"]
+        # Recompute
+        _bayes_cache["bins"] = bayesian_blocks_log_transform(prices)
+        _bayes_cache["computed_at"] = time.time()
+        return _bayes_cache["bins"]
 
 
 @analytics_bp.route("/api/stats")
@@ -79,7 +101,7 @@ def api_analytics():
         # ── Bayesian Blocks adaptive bins (optional) ────────────────────────
         bayes_bins = None
         if request.args.get("bayes") == "1" and prices:
-            edges = bayesian_blocks_log_transform(prices)
+            edges = _get_cached_bayes_bins(prices)
             # Filter to [0, CEILING] range
             edges = [e for e in edges if 0 <= e <= BUCKET_CEILING]
             if len(edges) >= 2:

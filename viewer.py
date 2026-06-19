@@ -72,9 +72,29 @@ def serve_kde_js():
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
+def _warm_bayes_cache():
+    """Pre-compute Bayesian Blocks at startup so the first analytics request is fast."""
+    import time
+    from routes.analytics import _bayes_lock, _bayes_cache
+    from viewer_shared import _connect
+    from bayesian_blocks import bayesian_blocks_log_transform
+
+    with _connect() as conn:
+        prices = [r["price"] for r in conn.execute(
+            "SELECT price FROM listings WHERE price IS NOT NULL AND price > 0 ORDER BY price"
+        ).fetchall()]
+
+    if prices:
+        with _bayes_lock:
+            _bayes_cache["bins"] = bayesian_blocks_log_transform(prices)
+            _bayes_cache["computed_at"] = time.time()
+            print(f"  Bayesian blocks cached ({len(_bayes_cache['bins'])} bins)")
+
+
 def main():
     init_db()          # ensures base schema + backfill_attempts column
     _ensure_review_columns()  # viewer-specific columns (reviewed, interested, …)
+    _warm_bayes_cache()  # frontload Bayesian Blocks computation
 
     parser = argparse.ArgumentParser(description="Poshmark Monitor — Viewer")
     parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")

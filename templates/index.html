@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>POSH MONITOR</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;0,900;1,400;1,700&family=DM+Mono:wght@300;400;500&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/viewer.css">
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════
+     MASTHEAD (shared by both modes)
+═══════════════════════════════════════════ -->
+<header class="masthead" id="masthead">
+  <div class="masthead__top">
+    <div>
+      <a href="/" class="masthead__logo" title="Home">POSH <span>Monitor</span></a>
+      <div class="masthead__tagline">Men &mdash; Shirts &mdash; XXS &mdash; New York City
+        <span class="session-dot" id="session-dot" title="Poshmark session status"></span>
+      </div>
+    </div>
+    <div class="masthead__right">
+      <div class="masthead__stats" id="stats">
+        <div class="stat">
+          <div class="stat__num" id="s-total">—</div>
+          <div class="stat__label">Total</div>
+        </div>
+        <div class="stat stat--gold">
+          <div class="stat__num" id="s-interest">—</div>
+          <div class="stat__label">Saved</div>
+        </div>
+        <div class="stat stat--sage">
+          <div class="stat__num" id="s-today">—</div>
+          <div class="stat__label">Today</div>
+        </div>
+     <div class="stat stat--accent stat--unseen-active" id="s-unrev-wrap" onclick="markAllSeen()" style="cursor:pointer" title="Click to mark all as seen">
+        <div class="stat__num" id="s-unrev"><span id="s-unrev-num">—</span></div>
+        <div class="stat__label">Unseen</div>
+      </div>
+      </div>
+      <button class="btn-recommend" id="btn-recommend" onclick="startRecommender()">✦ Recommend</button>
+      <button class="btn-analytics" id="btn-analytics" onclick="toggleAnalytics()">↗ Analytics</button>
+      <button class="btn-mode" id="btn-mode" onclick="toggleMode()">⊞ Focus Mode</button>
+    </div>
+  </div>
+
+  <!-- Filters (shared) -->
+  <div class="filter-bar">
+    <div class="filter-group">
+      <span class="filter-label">Keyword</span>
+      <input type="text" id="f-keyword" placeholder="brand, style…">
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Price $</span>
+      <input type="number" id="f-min" placeholder="min" min="0">
+      <span class="filter-label">–</span>
+      <input type="number" id="f-max" placeholder="max" min="0">
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">NWT</span>
+      <select id="f-nwt">
+        <option value="" selected>All</option>
+        <option value="1">Yes</option>
+        <option value="0">No</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Reviewed</span>
+      <select id="f-reviewed">
+        <option value="" selected>All</option>
+        <option value="0">Unseen</option>
+        <option value="1">Seen</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Saved</span>
+      <select id="f-interested">
+        <option value="" selected>All</option>
+        <option value="1">Yes</option>
+        <option value="0">No</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Downvoted</span>
+      <select id="f-downvoted">
+        <option value="" selected>All</option>
+        <option value="1">Yes</option>
+        <option value="0">No</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Since</span>
+      <select id="f-since">
+        <option value="all" selected>All time</option>
+        <option value="1d">24 hours</option>
+        <option value="7d">7 days</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Sort</span>
+      <select id="f-sort">
+        <option value="newest" selected>Newest</option>
+        <option value="oldest">Oldest</option>
+        <option value="price_desc">Price: High → Low</option>
+        <option value="price_asc">Price: Low → High</option>
+        <option value="score_desc">Score: High → Low</option>
+        <option value="score_asc">Score: Low → High</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Score</span>
+      <select id="f-score">
+        <option value="" selected>All</option>
+        <option value="scored">Scored</option>
+        <option value="unscored">Unscored</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <div class="score-slider-wrap">
+        <span class="score-slider-label">Score</span>
+        <div class="dual-range" id="dual-range">
+          <div class="dual-range__fill" id="score-range-fill"></div>
+          <input type="range" id="f-score-min" min="0" max="10" step="1" value="0"
+                 oninput="onScoreSlider()">
+          <input type="range" id="f-score-max" min="0" max="10" step="1" value="10"
+                 oninput="onScoreSlider()">
+        </div>
+        <span class="score-slider-vals" id="score-slider-vals">0 – 10</span>
+      </div>
+    </div>
+    <button class="btn-filter" onclick="loadListings()">Apply</button>
+    <button class="btn-reset"  onclick="resetFilters()">Reset</button>
+  </div>
+</header>
+
+<!-- ═══════════════════════════════════════════
+     GRID MODE
+═══════════════════════════════════════════ -->
+<div id="grid-view">
+  <div class="results-bar">
+    <div class="results-count" id="results-label">Loading…</div>
+    <div class="last-run" id="last-run"></div>
+  </div>
+  <main class="grid" id="grid"></main>
+</div>
+
+<!-- ═══════════════════════════════════════════
+     FOCUS MODE
+═══════════════════════════════════════════ -->
+<div id="focus-view">
+
+  <!-- Image + details split -->
+  <div class="focus-stage">
+
+    <!-- Left: image -->
+    <div class="focus-image" id="focus-img-wrap">
+      <button class="focus-nav focus-nav--prev" id="btn-prev" onclick="focusNav(-1)">&#8592;</button>
+      <a id="focus-img-link" href="" target="_blank" rel="noopener noreferrer"
+         onclick="if(!event.ctrlKey && !event.metaKey && event.button === 0){ focusOpen(); return false; }">
+        <img id="focus-img" src="" alt="" style="display:none">
+      </a>
+      <div id="focus-img-placeholder" class="focus-image__placeholder">NO IMAGE</div>
+      <div class="focus-image__badges" id="focus-badges"></div>
+      <button class="focus-nav focus-nav--next" id="btn-next" onclick="focusNav(1)">&#8594;</button>
+    </div>
+
+    <!-- Right: details -->
+    <div class="focus-details">
+      <div class="focus-counter" id="focus-counter">— / —</div>
+      <div class="focus-title"   id="focus-title">—</div>
+
+      <div class="focus-price-row">
+        <div class="focus-price" id="focus-price">—</div>
+        <div class="focus-size"  id="focus-size">—</div>
+      </div>
+
+      <div class="focus-date"  id="focus-date"></div>
+      <div class="focus-score" id="focus-score" style="display:none"></div>
+      <div class="focus-description" id="focus-description" style="display:none">
+        <span class="focus-description__label">Description</span>
+        <span class="focus-description__text" id="focus-description-text"></span>
+      </div>
+      <div class="focus-rule"></div>
+
+      <div class="focus-actions">
+        <button class="focus-btn btn-open"  id="f-btn-open"      onclick="focusOpen()">Open ↗</button>
+        <button class="focus-btn"           id="f-btn-reviewed"  onclick="focusToggleReviewed()">Mark Seen</button>
+        <button class="focus-btn"           id="f-btn-interest"  onclick="focusToggleInterested()">☆ Save</button>
+        <button class="focus-btn"           id="f-btn-downvote"  onclick="focusToggleDownvote()">✕ Downvote</button>
+      </div>
+
+      <div class="focus-notes">
+        <textarea id="focus-notes" placeholder="Notes…" oninput="focusNoteInput()"></textarea>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard shortcut bar -->
+  <div class="shortcut-bar">
+    <span class="shortcut-bar__label">Keys</span>
+    <div class="sc"><kbd>←</kbd><kbd>→</kbd><span>Navigate</span></div>
+    <div class="sc"><kbd>O</kbd><span>Open listing</span></div>
+    <div class="sc"><kbd>S</kbd><span>Save / unsave</span></div>
+    <div class="sc"><kbd>R</kbd><span>Mark seen</span></div>
+    <div class="sc"><kbd>N</kbd><span>Focus notes</span></div>
+    <div class="sc"><kbd>D</kbd><span>Downvote</span></div>
+    <div class="sc"><kbd>Esc</kbd><span>Back to grid</span></div>
+  </div>
+</div>
+
+<div id="toast-container"></div>
+
+<!-- ═══════════════════════════════════════════
+     ANALYTICS PANEL
+═══════════════════════════════════════════ -->
+<div id="analytics-view">
+  <div class="analytics-header">
+    <span class="analytics-title">Analytics</span>
+    <button class="analytics-close" onclick="toggleAnalytics()">✕ Close</button>
+  </div>
+
+  <!-- Summary cards -->
+  <div class="an-summary" id="an-summary"></div>
+
+  <!-- Charts row 1: score hist + price hist -->
+  <div class="an-row">
+    <div class="an-card an-card--half">
+      <div class="an-card__label">Score Distribution</div>
+      <div class="an-card__sub" id="an-score-sub"></div>
+      <div class="an-chart-wrap"><canvas id="chart-score"></canvas></div>
+    </div>
+    <div class="an-card an-card--half">
+      <div class="an-card__label">Price Distribution</div>
+      <div class="an-price-toggle" id="an-price-toggles">
+        <button class="an-btn active-lognormal" data-method="lognormal">Log-Normal</button>
+        <button class="an-btn" data-method="gaussian">Gaussian KDE</button>
+        <button class="an-btn" data-method="logKde">Log KDE</button>
+        <div class="an-bin-toggle-wrap">
+          <span>Histogram bin width:</span>
+          <div class="an-bin-toggle">
+            <input type="checkbox" id="an-bayes-checkbox">
+            <label for="an-bayes-checkbox"></label>
+          </div>
+        </div>
+      </div>
+      <div class="an-card__sub" id="an-price-sub"></div>
+      <div class="an-chart-wrap"><canvas id="chart-price"></canvas></div>
+      <div id="price-hist-tooltip" style="display:none;position:fixed;pointer-events:none;z-index:1000;padding:4px 10px;background:#1a1a2e;color:#c8c8d0;font-family:'DM Mono',monospace;font-size:11px;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,0.3);white-space:pre-line;line-height:1.4;"></div>
+    </div>
+  </div>
+
+  <!-- Charts row 2: cumulative listings + scrape run history -->
+  <div class="an-row">
+    <div class="an-card an-card--half">
+      <div class="an-card__label">Listings Over Time</div>
+      <div class="an-card__sub">Cumulative total &amp; daily new</div>
+      <div class="an-chart-wrap"><canvas id="chart-growth"></canvas></div>
+    </div>
+    <div class="an-card an-card--half">
+      <div class="an-card__label">Scrape Run History</div>
+      <div class="an-card__sub">New &amp; total scraped per run (last 60)</div>
+      <div class="an-chart-wrap"><canvas id="chart-runs"></canvas></div>
+    </div>
+  </div>
+</div>
+
+<!-- Pass config as global -->
+<script>const RECOMMEND_THRESHOLD = {{ recommend_threshold }};</script>
+
+<!-- External scripts (load in dependency order) -->
+<script src="/viewer/kde.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+
+<!-- App scripts (load in dependency order) -->
+<script src="/static/js/app.js"></script>
+<script src="/static/js/listings.js"></script>
+<script src="/static/js/focus.js"></script>
+<script src="/static/js/recommender.js"></script>
+<script src="/static/js/analytics.js"></script>
+</body>
+</html>

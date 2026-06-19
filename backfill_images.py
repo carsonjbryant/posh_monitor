@@ -209,8 +209,15 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
                 html = await page.content()
             except Exception as exc:
                 log.error("  ✗ Failed to load page: %s", exc)
+                # Page load failed — don't count this as a backfill attempt.
+                # The listing didn't get a fair shot.
+                continue
             finally:
                 await page.close()
+
+            # Count this as a genuine attempt — we successfully loaded the page
+            # and tried to recover data, regardless of whether anything was found.
+            new_attempts = row["backfill_attempts"] + 1
 
             # Extract all fields from the detail page
             extracted = extract_all_fields(html, listing_id)
@@ -252,15 +259,14 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
                     log.info("  [dry-run] would download image from %s", effective_image_url)
 
             if not updates:
-                new_attempts = row["backfill_attempts"] + 1
                 if new_attempts >= BACKFILL_MAX_ATTEMPTS:
                     log.info("  — nothing recoverable on this page (%d/%d backfills attempted, giving up)", new_attempts, BACKFILL_MAX_ATTEMPTS)
                 else:
                     log.info("  — nothing recoverable on this page (%d/%d backfills attempted)", new_attempts, BACKFILL_MAX_ATTEMPTS)
                 if not dry_run:
                     conn.execute(
-                        "UPDATE listings SET backfill_attempts = backfill_attempts + 1 WHERE listing_id = ?",
-                        (listing_id,),
+                        "UPDATE listings SET backfill_attempts = ? WHERE listing_id = ?",
+                        (new_attempts, listing_id),
                     )
                     conn.commit()
                 continue
@@ -269,11 +275,11 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
                 log.info("  [dry-run] would update: %s", list(updates.keys()))
                 continue
 
-            # Write updates to DB
-            set_clause = ", ".join(f"{k} = ?" for k in updates)
+            # Write updates to DB (always bump backfill_attempts, even on success)
+            set_clause = ", ".join(f"{k} = ?" for k in updates) + ", backfill_attempts = ?"
             conn.execute(
                 f"UPDATE listings SET {set_clause} WHERE listing_id = ?",
-                [*updates.values(), listing_id],
+                [*updates.values(), new_attempts, listing_id],
             )
             conn.commit()
             log.info("  ✓ Updated %d field(s)", len(updates))

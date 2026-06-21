@@ -283,6 +283,9 @@ python recommender.py --profile-only --force-profile
 
 # Rescore all listings
 python recommender.py --rescore-all
+
+# Dev: rescore downvoted listings only
+python recommender.py --rescore-downvoted
 ```
 
 ### Manual Backfill
@@ -306,6 +309,7 @@ All settings are in `config.py`:
 | `SEARCH_URL` | *(your search)* | Poshmark search URL to monitor |
 | `SCROLL_ITERATIONS` | 10 | Scroll steps per run (~8 listings each) |
 | `SCROLL_PAUSE_MS` | 5000 | Pause between scrolls (ms) |
+| `PAGE_LOAD_TIMEOUT` | 15000 | Timeout for page load (ms) |
 | `SCRAPE_INTERVAL_HOURS` | 4 | Hours between scheduled scrapes |
 | `JITTER_SECONDS` | (30, 120) | Random extra delay between runs (min, max) |
 | `HEADLESS` | True | Set False to watch the browser during debugging |
@@ -313,6 +317,7 @@ All settings are in `config.py`:
 | `IMAGE_TIMEOUT_S` | 10 | Seconds before an image download is abandoned |
 | `BACKFILL_LIMIT_PER_RUN` | 50 | Max listings to backfill per scrape cycle |
 | `BACKFILL_MAX_ATTEMPTS` | 5 | Max backfill retries per listing before giving up |
+| `USER_AGENT` | `Mozilla/5.0 ...` | Browser fingerprint for Playwright |
 | `OLLAMA_MODEL` | `qwen3.5:9b` | Local AI model for scoring |
 | `MAX_PROFILE_IMAGES` | 15 | Images included in taste profile (more = slower) |
 | `RECOMMEND_THRESHOLD` | 7 | Score above which a listing is "recommended" |

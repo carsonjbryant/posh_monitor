@@ -8,50 +8,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Architecture
 
-```text
-┌─────────────────────────────────────────────────────────────────┐
-│                        main.py                                  │
-│         (entrypoint: scrape + scheduler orchestration)          │
-└─────────────────────────────────────────────────────────────────┘
-          │                    │                    │
-          ▼                    ▼                    ▼
-┌─────────────────┐  ┌─────────────────┐  ┌──────────────────┐
-│   scraper.py    │  │    parser.py    │  │   storage.py     │
-│  Playwright     │  │  BeautifulSoup  │  │  SQLite + image  │
-│  scroll iterator│  │  extracts data  │  │  download        │
-└─────────────────┘  └─────────────────┘  └──────────────────┘
-          │                    │                    │
-          └────────────────┬───┴────────────────────┘
-                           ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                   viewer.py (Flask web UI)                      │
-│  • Grid view / Focus mode                                       │
-│  • Filter bar: keyword, price, NWT, reviewed, saved,            │
-│    downvoted, since, sort, score, score range slider            │
-│  • Deep-linking: right-click a card → new tab with              │
-│    `?listing=<id>&mode=focus` → auto-opens focus mode           │
-│  • Focus mode: shows listing description and image (populated   │
-│    by backfill_images.py), and recommender scoring details      │
-│  • Like button automation via posh_session.json                 │
-│  • /api/recommend → triggers recommender                        │
-│  • Keyboard shortcuts, toasts, session status dot, score badges │
-└─────────────────────────────────────────────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────────────────┐
-│         recommender.py (Ollama-based scoring)                   │
-│  • build_taste_profile() — likes + downvotes + notes; force     │
-│  • score_listings() — profile vs listings; limit + progress_cb  │
-│  • run_recommender() — combined pipeline (profile + score)      │
-│  • _unload_model() — frees Ollama memory after scoring          │
-│  • Caches profile to data/taste_profile.json                    │
-└─────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────────────────────┐
-│   scheduler.py                           │
-│   APScheduler wrapper with jitter        │
-│   (imported by main.py, runs 4h interval)│
-└──────────────────────────────────────────┘
+```
+main.py (entrypoint + scheduler)
+ ├── scraper.py         — Playwright browser automation (scroll, capture HTML)
+ ├── parser.py          — BeautifulSoup parsing (extract listing data)
+ ├── storage.py         — SQLite + image download
+ ├── backfill_images.py — Recover missing fields from detail pages
+ └── recommender.py     — Ollama-based taste profile + scoring
+                          └── viewer.py (Flask web UI, triggers recommender)
+                             ├── routes/      — Flask blueprints
+                             │   ├── listings.py  — /api/listings, review, downvote, open
+                             │   ├── analytics.py — /api/stats, /api/analytics
+                             │   ├── posh.py      — /api/posh_save, /api/session_status
+                             │   └── recommender.py — /api/recommend (background thread)
+                             ├── templates/   — HTML template
+                             ├── static/      — CSS + JS modules
+                             └── viewer_shared.py — shared state and DB helpers
 ```
 
 ## Key Files
@@ -64,7 +36,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `storage.py` | SQLite DB operations + image downloading. Handles deduplication via upsert. |
 | `viewer.py` | Flask web UI entry point. Registers blueprints from `routes/`. Warming Bayesian Blocks cache at startup. `--port` / `--host` CLI args. Grid/focus modes, filter bar, deep-linking, keyboard shortcuts, toast notifications. |
 | `recommender.py` | Ollama-based AI scoring. Uses saved, downvoted, and user notes to build a taste profile, then scores new listings. |
-| `scheduler.py` | APScheduler wrapper with jitter. Imports from main.py, provides `run_scheduler()`. |
+| `scheduler.py` | APScheduler wrapper with jitter. Provides `start(scrape_fn)` and `stop()` functions. |
 | `backfill_images.py` | Revisits listing detail pages to recover missing fields (image, title, price, url, description). Runs after every scrape. |
 | `posh_login.py` | One-time setup: logs in to Poshmark manually and saves session cookies to `data/posh_session.json`. Re-run when session expires. |
 | `viewer_shared.py` | Shared state: `_connect()` DB helper, `_ensure_review_columns()` migration, `_recommender_state` dict, `SESSION_FILE` path. |
@@ -116,9 +88,15 @@ python viewer.py --port 5001 --host 0.0.0.0
 python backfill_images.py --dry-run   # Preview changes
 python backfill_images.py             # Run for real
 
-# Rebuild taste profile only 
+# Rebuild taste profile only
 python recommender.py --profile-only                  # If stale
 python recommender.py --profile-only --force-profile  # Force rebuild
+
+# Rescore all listings
+python recommender.py --rescore-all
+
+# Dev: rescore downvoted listings only
+python recommender.py --rescore-downvoted
 ```
 
 ## Configuration (config.py)

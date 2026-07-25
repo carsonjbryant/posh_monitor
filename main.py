@@ -19,7 +19,7 @@ import scheduler as sched
 from scraper import fetch_search_html
 from parser import parse_listings
 from backfill_images import backfill as run_backfill
-from config import BACKFILL_LIMIT_PER_RUN
+from settings import get_settings
 
 # ── Logging setup ──────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -91,9 +91,10 @@ async def _run_scrape_async() -> None:
         #    Runs after every scrape, capped to BACKFILL_LIMIT_PER_RUN listings so
         #    it doesn't extend the cycle significantly. Remaining gaps are caught
         #    on the next scheduled run.
-        log.info("Starting post-scrape backfill (limit=%d) …", BACKFILL_LIMIT_PER_RUN)
+        cfg = get_settings()
+        log.info("Starting post-scrape backfill (limit=%d) …", cfg["BACKFILL_LIMIT_PER_RUN"])
         try:
-            await run_backfill(dry_run=False, limit=BACKFILL_LIMIT_PER_RUN)
+            await run_backfill(dry_run=False, limit=cfg["BACKFILL_LIMIT_PER_RUN"])
         except Exception as backfill_exc:
             log.warning("Backfill encountered an error (non-fatal): %s", backfill_exc)
 

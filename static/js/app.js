@@ -6,15 +6,40 @@ let allListings  = [];
 let focusIndex   = 0;
 let isFocusMode  = false;
 
+// Pagination
+const LIST_PAGE_SIZE = 200;
+let _paginationOffset = 0;
+let _paginationTotal  = 0;
+let _paginationLoading = false;
+
 // ══════════════════════════════════════════════════════════════════
 // Boot
 // ══════════════════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', async () => {
+  const t0 = performance.now();
+  // Initialise dark mode from localStorage or system preference
+  initDarkMode();
+
+  // Load settings to populate the tagline
+  if (typeof loadSettings === 'function') await loadSettings();
+
   loadStats();
   await loadListings();   // wait for allListings to be populated
   handleUrlParams();      // then jump to listing+mode if specified in URL
   checkSession();
   onScoreSlider();   // initialise dual-range fill and label on page load
+
+  const elapsed = performance.now() - t0;
+  console.log(`[perf] page load: ${elapsed.toFixed(0)}ms`);
+
+  // Infinite scroll — load more when near bottom
+  window.addEventListener('scroll', () => {
+    if (isFocusMode) return;  // only in grid mode
+    const nearBottom = window.scrollY + window.innerHeight >= document.body.scrollHeight - 300;
+    if (nearBottom && !_paginationLoading && _paginationOffset < _paginationTotal) {
+      loadMoreListings();
+    }
+  });
 
   // Calculate masthead height for sticky positioning on initial load
   const h = document.getElementById('masthead').offsetHeight;
@@ -171,19 +196,46 @@ function _updateRecommendBtn() {
 // ══════════════════════════════════════════════════════════════════
 // Load listings (shared by both modes)
 // ══════════════════════════════════════════════════════════════════
-async function loadListings() {
+async function loadListings(reset = true) {
+  if (reset) {
+    _paginationOffset = 0;
+    _paginationTotal  = 0;
+    allListings       = [];
+  }
+
+  const t0 = performance.now();
   const params = buildFilterParams();
-  const r      = await fetch('/api/listings?' + params);
-  allListings  = await r.json();
+  params.set('limit',  LIST_PAGE_SIZE);
+  params.set('offset', _paginationOffset);
+
+  const r    = await fetch('/api/listings?' + params);
+  const data = await r.json();
+  console.log(`[perf] /api/listings: ${(performance.now() - t0).toFixed(0)}ms (${data.listings.length} listings, offset ${_paginationOffset})`);
+
+  _paginationTotal = data.total;
+  allListings.push(...data.listings);
+  _paginationOffset += data.listings.length;
 
   document.getElementById('results-label').innerHTML =
-    `<strong>${allListings.length}</strong> listing${allListings.length !== 1 ? 's' : ''}`;
+    `<strong>${allListings.length}</strong> loaded (${_paginationTotal} total)`;
+
 
   if (isFocusMode) {
     focusIndex = 0;
     renderFocus();
   } else {
     renderGrid();
+  }
+}
+
+async function loadMoreListings() {
+  if (_paginationLoading || _paginationOffset >= _paginationTotal) return;
+  _paginationLoading = true;
+  await loadListings(false);  // append, don't reset
+  _paginationLoading = false;
+  // Guard against empty response — cap total to prevent re-fetch loop
+  if (_paginationOffset >= _paginationTotal || allListings.length >= _paginationTotal) {
+    _paginationTotal = allListings.length;
   }
 }
 

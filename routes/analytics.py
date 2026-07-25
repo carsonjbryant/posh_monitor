@@ -20,13 +20,17 @@ _bayes_lock = Lock()  # protect concurrent recomputation
 
 
 def _get_cached_bayes_bins(prices: list[float]) -> list[float]:
-    """Return cached bins or compute fresh if TTL expired."""
+    """Return cached bins or compute fresh if TTL expired.
+
+    First call triggers computation (~3s); subsequent calls use cache.
+    """
     with _bayes_lock:
-        if time.time() - _bayes_cache["computed_at"] < _BAYES_CACHE_TTL:
+        now = time.time()
+        if _bayes_cache["bins"] is not None and (now - _bayes_cache["computed_at"] < _BAYES_CACHE_TTL):
             return _bayes_cache["bins"]
-        # Recompute
+        # Recompute (first call or TTL expired)
         _bayes_cache["bins"] = bayesian_blocks_log_transform(prices)
-        _bayes_cache["computed_at"] = time.time()
+        _bayes_cache["computed_at"] = now
         return _bayes_cache["bins"]
 
 

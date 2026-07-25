@@ -8,7 +8,8 @@ import sqlite3
 import urllib.request
 from pathlib import Path
 
-from config import DB_PATH, IMAGE_DIR, DOWNLOAD_IMAGES, IMAGE_TIMEOUT_S
+from settings import get_settings
+from config import DB_PATH, IMAGE_DIR  # paths are not user-configurable
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
 
     Returns (new_count, total_count).
     """
+    cfg = get_settings()
     if not listings:
         log.info("No listings to save")
         return 0, 0
@@ -101,7 +103,7 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
 
             # Download image only for truly new listings
             local_image = None
-            if DOWNLOAD_IMAGES and item.get("image_url") and is_new:
+            if cfg["DOWNLOAD_IMAGES"] and item.get("image_url") and is_new:
                 local_image = _download_image(listing_id, item["image_url"])
 
             conn.execute(
@@ -188,6 +190,7 @@ def _download_image(listing_id: str, url: str) -> str | None:
     Filename is derived from the listing_id for easy cross-reference.
     Returns the relative path (str) or None on failure.
     """
+    cfg = get_settings()
     # Determine extension from URL (default to .jpg)
     ext = Path(url.split("?")[0]).suffix or ".jpg"
     filename = f"{listing_id}{ext}"
@@ -199,7 +202,7 @@ def _download_image(listing_id: str, url: str) -> str | None:
 
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=IMAGE_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(req, timeout=cfg["IMAGE_TIMEOUT_S"]) as resp:
             dest.write_bytes(resp.read())
         log.debug("Downloaded image: %s", filename)
         return filename

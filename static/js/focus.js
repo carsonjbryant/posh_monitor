@@ -24,7 +24,9 @@ function renderFocus() {
   const dateStr = item.scraped_at ? new Date(item.scraped_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '';
 
   // Counter
-  document.getElementById('focus-counter').textContent = `${focusIndex + 1} / ${allListings.length}`;
+  document.getElementById('focus-counter').textContent =
+    `${focusIndex + 1} / ${allListings.length} · ${_paginationTotal} total`;
+
 
   // Image
   const imgEl  = document.getElementById('focus-img');
@@ -94,10 +96,18 @@ function renderFocus() {
   document.getElementById('btn-next').disabled = focusIndex === allListings.length - 1;
 }
 
-// Navigate focus mode
-function focusNav(dir) {
+// Navigate focus mode (lazy-loads more listings when hitting boundary)
+async function focusNav(dir) {
   const next = focusIndex + dir;
-  if (next < 0 || next >= allListings.length) return;
+
+  // Boundary check — lazy-load more if needed
+  if (next >= allListings.length && allListings.length < _paginationTotal) {
+    await loadMoreListings();
+    // After loading, check again
+    if (next >= allListings.length) return;  // still at end (e.g. no more on server)
+  }
+  if (next < 0) return;
+
   focusIndex = next;
   const item = allListings[focusIndex];
   if (item && !item.reviewed) {

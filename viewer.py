@@ -12,11 +12,13 @@ Then open http://localhost:5000 in your browser.
 import argparse
 import logging
 import sys
+import time
 from pathlib import Path
 
-from flask import Flask, render_template, send_from_directory
+from flask import Flask, request, render_template, send_from_directory
 
-from config import DB_PATH, IMAGE_DIR, DATA_DIR, RECOMMEND_THRESHOLD
+from config import DB_PATH, IMAGE_DIR, DATA_DIR
+from settings import get_settings
 from storage import init_db
 from viewer_shared import _ensure_review_columns
 
@@ -38,24 +40,41 @@ logging.basicConfig(
 
 app = Flask(__name__)
 
+
+@app.before_request
+def _log_start():
+    request.start_time = time.time()
+
+
+@app.after_request
+def _log_timing(response):
+    if request.path.startswith("/api/"):
+        elapsed = time.time() - getattr(request, "start_time", time.time())
+        logging.info("%s %s -> %d in %.3fs", request.method, request.path, response.status_code, elapsed)
+    return response
+
+
 # ── Register blueprints ────────────────────────────────────────────────────────
 
 from routes.listings import listings_bp
 from routes.analytics import analytics_bp
 from routes.posh import posh_bp
 from routes.recommender import recommender_bp
+from routes.settings import settings_bp
 
 app.register_blueprint(listings_bp)
 app.register_blueprint(analytics_bp)
 app.register_blueprint(posh_bp)
 app.register_blueprint(recommender_bp)
+app.register_blueprint(settings_bp)
 
 
 # ── Index route ────────────────────────────────────────────────────────────────
 
 @app.route("/")
 def index():
-    return render_template("index.html", recommend_threshold=RECOMMEND_THRESHOLD)
+    cfg = get_settings()
+    return render_template("index.html", recommend_threshold=cfg["RECOMMEND_THRESHOLD"])
 
 
 # ── Static file routes ─────────────────────────────────────────────────────────
@@ -73,35 +92,26 @@ def serve_kde_js():
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
 def _warm_bayes_cache():
-    """Pre-compute Bayesian Blocks at startup so the first analytics request is fast."""
-    import time
-    from routes.analytics import _bayes_lock, _bayes_cache
-    from viewer_shared import _connect
-    from bayesian_blocks import bayesian_blocks_log_transform
+    """Lazy-warm: compute Bayesian Blocks only if cache is empty.
 
-    with _connect() as conn:
-        prices = [r["price"] for r in conn.execute(
-            "SELECT price FROM listings WHERE price IS NOT NULL AND price > 0 ORDER BY price"
-        ).fetchall()]
-
-    if prices:
-        with _bayes_lock:
-            _bayes_cache["bins"] = bayesian_blocks_log_transform(prices)
-            _bayes_cache["computed_at"] = time.time()
-            print(f"  Bayesian blocks cached ({len(_bayes_cache['bins'])} bins)")
+    Bayesian Blocks is expensive (~3s on 1500 listings). Skip at startup
+    so the viewer starts instantly; compute on first analytics request instead.
+    """
+    # No-op — computation is now triggered lazily by /api/analytics
+    pass
 
 
 def main():
     init_db()          # ensures base schema + backfill_attempts column
     _ensure_review_columns()  # viewer-specific columns (reviewed, interested, …)
-    _warm_bayes_cache()  # frontload Bayesian Blocks computation
+    # Note: _warm_bayes_cache() is now a no-op (lazy computation on first request)
 
     parser = argparse.ArgumentParser(description="Poshmark Monitor — Viewer")
     parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")
     parser.add_argument("--port", default=5000, type=int, help="Port to bind (default: 5000)")
     args = parser.parse_args()
 
-    print(f"\n  POSH MONITOR  →  http://{args.host}:{args.port}\n")
+    print(f"\n  POSH MONITOR  ->  http://{args.host}:{args.port}\n")
     app.run(host=args.host, port=args.port, debug=False)
 
 

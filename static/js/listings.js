@@ -14,6 +14,14 @@ function renderGrid() {
     return;
   }
   allListings.forEach((item, i) => grid.appendChild(buildCard(item, i)));
+
+  // "Scroll for more" hint when not all loaded
+  if (allListings.length < _paginationTotal) {
+    const hint = document.createElement('div');
+    hint.className = 'grid__more-hint';
+    hint.textContent = `Scroll for more (${allListings.length} of ${_paginationTotal} loaded)`;
+    grid.appendChild(hint);
+  }
 }
 
 function buildCard(item, i) {

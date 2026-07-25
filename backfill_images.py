@@ -25,7 +25,8 @@ import sqlite3
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from config import DB_PATH, BACKFILL_MAX_ATTEMPTS
+from config import DB_PATH  # path is not user-configurable
+from settings import get_settings
 from storage import _download_image
 
 logging.basicConfig(
@@ -164,6 +165,7 @@ def extract_all_fields(html: str, listing_id: str) -> dict:
 # ── Main backfill logic ────────────────────────────────────────────────────────
 
 async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
+    cfg = get_settings()
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
 
@@ -183,7 +185,7 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
           AND backfill_attempts < ?
           ORDER BY scraped_at DESC
         """,
-        (BACKFILL_MAX_ATTEMPTS,),
+        (cfg["BACKFILL_MAX_ATTEMPTS"],),
     ).fetchall()
 
     if limit:
@@ -201,7 +203,7 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
             # Always construct the detail URL from the listing_id
             detail_url = f"https://poshmark.com/listing/{listing_id}"
 
-            log.info("[%d/%d] Processing %s (backfill attempt %d/%d)", i, len(rows), listing_id, row["backfill_attempts"] + 1, BACKFILL_MAX_ATTEMPTS)
+            log.info("[%d/%d] Processing %s (backfill attempt %d/%d)", i, len(rows), listing_id, row["backfill_attempts"] + 1, cfg["BACKFILL_MAX_ATTEMPTS"])
 
             page = await browser.new_page()
             try:
@@ -259,10 +261,10 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
                     log.info("  [dry-run] would download image from %s", effective_image_url)
 
             if not updates:
-                if new_attempts >= BACKFILL_MAX_ATTEMPTS:
-                    log.info("  — nothing recoverable on this page (%d/%d backfills attempted, giving up)", new_attempts, BACKFILL_MAX_ATTEMPTS)
+                if new_attempts >= cfg["BACKFILL_MAX_ATTEMPTS"]:
+                    log.info("  — nothing recoverable on this page (%d/%d backfills attempted, giving up)", new_attempts, cfg["BACKFILL_MAX_ATTEMPTS"])
                 else:
-                    log.info("  — nothing recoverable on this page (%d/%d backfills attempted)", new_attempts, BACKFILL_MAX_ATTEMPTS)
+                    log.info("  — nothing recoverable on this page (%d/%d backfills attempted)", new_attempts, cfg["BACKFILL_MAX_ATTEMPTS"])
                 if not dry_run:
                     conn.execute(
                         "UPDATE listings SET backfill_attempts = ? WHERE listing_id = ?",

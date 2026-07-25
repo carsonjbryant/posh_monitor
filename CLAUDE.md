@@ -14,16 +14,18 @@ main.py (entrypoint + scheduler)
  ├── parser.py          — BeautifulSoup parsing (extract listing data)
  ├── storage.py         — SQLite + image download
  ├── backfill_images.py — Recover missing fields from detail pages
- └── recommender.py     — Ollama-based taste profile + scoring
-                          └── viewer.py (Flask web UI, triggers recommender)
-                             ├── routes/      — Flask blueprints
-                             │   ├── listings.py  — /api/listings, review, downvote, open
-                             │   ├── analytics.py — /api/stats, /api/analytics
-                             │   ├── posh.py      — /api/posh_save, /api/session_status
-                             │   └── recommender.py — /api/recommend (background thread)
-                             ├── templates/   — HTML template
-                             ├── static/      — CSS + JS modules
-                             └── viewer_shared.py — shared state and DB helpers
+ ├── recommender.py     — Ollama-based taste profile + scoring
+ ├── settings.py        — Cross-process config sync (get_settings, save_settings)
+ └── viewer.py (Flask web UI, triggers recommender)
+     ├── routes/        — Flask blueprints
+     │   ├── listings.py  — /api/listings (with limit/offset pagination), review, downvote, open
+     │   ├── analytics.py — /api/stats, /api/analytics
+     │   ├── posh.py      — /api/posh_save, /api/session_status
+     │   ├── recommender.py — /api/recommend (background thread)
+     │   └── settings.py  — /api/settings (GET/POST config overrides)
+     ├── templates/     — HTML template
+     ├── static/        — CSS + JS modules (settings.js, infinite scroll, dark mode)
+     └── viewer_shared.py — shared state and DB helpers
 ```
 
 ## Key Files
@@ -34,13 +36,15 @@ main.py (entrypoint + scheduler)
 | `scraper.py` | Playwright automation: launches browser, performs 10 scroll iterations (~8 listings each), saves HTML. |
 | `parser.py` | BeautifulSoup-based HTML parsing. Extracts listing_id, title, price, size, NWT flag, image_url, description. Pure Python — easy to test in isolation. |
 | `storage.py` | SQLite DB operations + image downloading. Handles deduplication via upsert. |
-| `viewer.py` | Flask web UI entry point. Registers blueprints from `routes/`. Warming Bayesian Blocks cache at startup. `--port` / `--host` CLI args. Grid/focus modes, filter bar, deep-linking, keyboard shortcuts, toast notifications. |
+| `viewer.py` | Flask web UI entry point. Registers blueprints from `routes/`. `--port` / `--host` CLI args. Grid/focus modes, filter bar, deep-linking, keyboard shortcuts, toast notifications, infinite scroll pagination, dark mode. Bayesian Blocks cache is lazy-warmed (no startup block). |
 | `recommender.py` | Ollama-based AI scoring. Uses saved, downvoted, and user notes to build a taste profile, then scores new listings. |
 | `scheduler.py` | APScheduler wrapper with jitter. Provides `start(scrape_fn)` and `stop()` functions. |
 | `backfill_images.py` | Revisits listing detail pages to recover missing fields (image, title, price, url, description). Runs after every scrape. |
 | `posh_login.py` | One-time setup: logs in to Poshmark manually and saves session cookies to `data/posh_session.json`. Re-run when session expires. |
 | `viewer_shared.py` | Shared state: `_connect()` DB helper, `_ensure_review_columns()` migration, `_recommender_state` dict, `SESSION_FILE` path. |
-| `routes/listings.py` | Blueprint: `/api/listings` (filtered query), `/api/review/<id>`, `/api/mark-all-seen`, `/api/downvote/<id>`, `/api/open/<id>` |
+| `routes/listings.py` | Blueprint: `/api/listings` (filtered query with `limit`/`offset` pagination, returns `{listings: [...], total: N}`), `/api/review/<id>`, `/api/mark-all-seen`, `/api/downvote/<id>`, `/api/open/<id>` |
+| `routes/settings.py` | Blueprint: `/api/settings` (GET current config, POST updates to `data/settings.json`). Validates constraints, flags restart-required settings. |
+| `settings.py` | Cross-process config sync. `get_settings()` merges `config.py` defaults with `data/settings.json` overrides. `save_settings()` writes overrides. Used by `main.py`, `viewer.py`, and all scrapers. |
 | `routes/analytics.py` | Blueprint: `/api/stats`, `/api/analytics` (score histogram, price histogram, cumulative, run history, Bayesian Blocks adaptive bins) |
 | `routes/posh.py` | Blueprint: `/api/posh_save/<id>` (headless Playwright like button), `/api/session_status` |
 | `routes/recommender.py` | Blueprint: `/api/recommend` (POST, background thread), `/api/recommend/status` |
@@ -189,6 +193,12 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
    - `_ensure_score_columns()` in `recommender.py` adds `score`, `score_reason`
    - `storage.init_db()` adds `backfill_attempts`
 
-10. **Analytics**: The `/api/analytics` endpoint returns score histogram, price histogram ($10-wide buckets up to $250), optional Bayesian Blocks adaptive bins (`?bayes=1`), cumulative listings over time, scrape run history (last 60), and a summary breakdown. Bayesian Blocks are cached with a 3-hour TTL and pre-computed at viewer startup via `_warm_bayes_cache()`.
+10. **Analytics**: The `/api/analytics` endpoint returns score histogram, price histogram ($10-wide buckets up to $250), optional Bayesian Blocks adaptive bins (`?bayes=1`), cumulative listings over time, scrape run history (last 60), and a summary breakdown. Bayesian Blocks are cached with a 3-hour TTL and computed lazily on first request (no startup block).
 
 11. **Signal handling**: `main.py` installs SIGINT/SIGTERM handlers that call `sched.stop()` + `sys.exit(0)`. SIGTERM is skipped on Windows (`sys.platform != "win32"`) because `signal.signal(SIGTERM)` raises `OSError` on that platform.
+
+12. **Settings sync**: `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both. Changes to `SCRAPE_INTERVAL_HOURS` or `JITTER_SECONDS` require a `main.py` restart; other settings apply on the next scrape cycle. `USER_AGENT`, `DB_PATH`, `DATA_DIR`, `IMAGE_DIR`, `BASE_DIR` are excluded from the UI.
+
+13. **Pagination**: The viewer loads 200 listings initially (`LIST_PAGE_SIZE = 200`), then auto-fetches more as the user scrolls. Focus mode lazy-loads when hitting the loaded boundary. Grid mode shows a "Scroll for more" hint when `loaded < total`. The `/api/listings` endpoint accepts `limit` and `offset` query params, returning `{listings: [...], total: N}`.
+
+14. **Dark mode**: Implemented via CSS custom properties on `[data-theme="dark"]`, toggled via the settings UI, persisted in browser `localStorage`.

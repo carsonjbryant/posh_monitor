@@ -1136,3 +1136,351 @@
   }
   .session-dot--ok  { background: var(--sage); }
   .session-dot--bad { background: var(--accent); }
+
+  /* ── Settings button ── */
+  .btn-settings {
+    background: transparent;
+    color: var(--ghost);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.9rem;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s;
+    align-self: center;
+  }
+  .btn-settings:hover      { border-color: var(--ink); color: var(--ink); }
+  .btn-settings.is-active  { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+
+  /* ── Dark mode button ── */
+  .btn-dark {
+    background: transparent;
+    color: var(--ghost);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.6rem;
+    font-size: 0.85rem;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s;
+    align-self: center;
+    line-height: 1;
+  }
+  .btn-dark:hover { border-color: var(--ink); color: var(--ink); }
+
+  /* ── Settings panel ── */
+  #settings-view {
+    display: none;
+    overflow-y: auto;
+    height: calc(100vh - var(--header-h, 160px));
+    padding: 1.8rem 2.5rem 3rem;
+    background: var(--paper);
+  }
+  body.settings-mode #settings-view { display: block; }
+  body.settings-mode #grid-view     { display: none; }
+  body.settings-mode #focus-view    { display: none; }
+  body.settings-mode #analytics-view { display: none; }
+
+  .settings-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    border-bottom: 3px double var(--ink);
+    padding-bottom: 0.75rem;
+    margin-bottom: 1.5rem;
+  }
+  .settings-title {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.6rem;
+    font-weight: 900;
+    font-style: italic;
+    letter-spacing: -0.02em;
+  }
+  .settings-close {
+    font-family: 'DM Mono', monospace;
+    font-size: 0.65rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    background: transparent;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.3rem 0.8rem;
+    cursor: pointer;
+    color: var(--ghost);
+    transition: all 0.15s;
+  }
+  .settings-close:hover { border-color: var(--accent); color: var(--accent); }
+
+  .settings-warning {
+    background: var(--cream);
+    border: 1px solid var(--gold);
+    border-radius: 3px;
+    padding: 0.6rem 1rem;
+    margin-bottom: 1.5rem;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.72rem;
+    color: var(--gold);
+  }
+  .settings-warning code {
+    background: var(--paper);
+    padding: 0.1rem 0.3rem;
+    border-radius: 2px;
+  }
+
+  .settings-fieldset {
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 1.2rem 1.5rem;
+    margin-bottom: 1.2rem;
+    background: var(--card-bg);
+    box-shadow: var(--shadow);
+  }
+  .settings-fieldset legend {
+    font-family: 'Playfair Display', serif;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--ink);
+    padding: 0 0.5rem;
+  }
+
+  .settings-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    margin-bottom: 0.8rem;
+    flex-wrap: wrap;
+  }
+  .settings-row:last-child { margin-bottom: 0; }
+
+  .settings-label {
+    font-family: 'DM Mono', monospace;
+    font-size: 0.68rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ghost);
+    min-width: 180px;
+    padding-top: 0.3rem;
+  }
+
+  .settings-input {
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0.35rem 0.6rem;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.85rem;
+    color: var(--ink);
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  .settings-input:focus { border-color: var(--accent); }
+  .settings-input--short { width: 100px; }
+  .settings-input--medium { width: 200px; }
+  .settings-input--wide { width: 100%; max-width: 850px; }
+
+  .settings-row input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin-top: 0.3rem;
+    accent-color: var(--accent);
+  }
+
+  .settings-help {
+    width: 100%;
+    font-family: 'DM Mono', monospace;
+    font-size: 0.6rem;
+    color: var(--ghost);
+    letter-spacing: 0.06em;
+    padding-top: 0.15rem;
+  }
+  .settings-help code {
+    background: var(--cream);
+    padding: 0.05rem 0.25rem;
+    border-radius: 2px;
+    font-size: 0.58rem;
+  }
+
+  .jitter-pair {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .jitter-sep {
+    color: var(--ghost);
+    font-family: 'DM Mono', monospace;
+    font-size: 0.75rem;
+  }
+
+  .settings-actions {
+    display: flex;
+    gap: 0.75rem;
+    padding: 1.2rem 0;
+    border-top: 1px solid var(--rule);
+    margin-top: 0.5rem;
+  }
+
+  /* ════════════════════════════════════════════
+     DARK MODE
+  ════════════════════════════════════════════ */
+  [data-theme="dark"] {
+    --ink:       #e8e0d4;
+    --paper:     #121218;
+    --cream:     #1e1e28;
+    --rule:      #3a3a48;
+    --accent:    #e05a42;
+    --gold:      #d4a84b;
+    --sage:      #6a9b62;
+    --ghost:     #8a8a9a;
+    --teal:      #4ac8c8;
+    --purple:    #a070e0;
+    --card-bg:   #1a1a24;
+    --shadow:    0 2px 12px rgba(0,0,0,0.3);
+    --shadow-lg: 0 8px 32px rgba(0,0,0,0.5);
+  }
+
+  [data-theme="dark"] .masthead__logo:hover {
+    color: var(--accent);
+  }
+  [data-theme="dark"] .card__image-placeholder,
+  [data-theme="dark"] .focus-image__placeholder {
+    color: var(--rule);
+  }
+  [data-theme="dark"] .badge--nwt {
+    color: #fff;
+  }
+  [data-theme="dark"] .badge--reviewed {
+    background: var(--ghost);
+    color: var(--paper);
+  }
+  [data-theme="dark"] .toast--ok {
+    color: #fff;
+  }
+  [data-theme="dark"] .toast--info {
+    color: var(--paper);
+  }
+  [data-theme="dark"] .focus-nav {
+    background: rgba(26,26,36,0.85);
+  }
+  [data-theme="dark"] .focus-nav:hover {
+    background: var(--cream);
+  }
+  [data-theme="dark"] .dual-range__fill {
+    background: var(--gold);
+  }
+  [data-theme="dark"] .dual-range input[type="range"]::-webkit-slider-thumb {
+    border-color: var(--cream);
+  }
+  [data-theme="dark"] .dual-range input[type="range"]::-moz-range-thumb {
+    border-color: var(--cream);
+  }
+  [data-theme="dark"] .shortcut-bar {
+    background: var(--cream);
+  }
+  [data-theme="dark"] kbd {
+    background: var(--card-bg);
+    color: var(--ink);
+  }
+  [data-theme="dark"] .an-chart-wrap {
+    background: var(--card-bg);
+  }
+  [data-theme="dark"] code {
+    background: var(--cream);
+    color: var(--ink);
+  }
+  [data-theme="dark"] .settings-warning {
+    color: var(--gold);
+  }
+  [data-theme="dark"] .settings-warning code {
+    background: var(--paper);
+    color: var(--ink);
+  }
+
+/* Grid "scroll for more" hint */
+.grid__more-hint {
+  text-align: center;
+  padding: 1rem 0 2rem;
+  font-family: 'DM Mono', monospace;
+  font-size: 0.85rem;
+  color: var(--ghost);
+  letter-spacing: 0.05em;
+}
+
+[data-theme="dark"] .grid__more-hint {
+  color: var(--ghost);
+}
+
+/* ── Restart reminder modal ── */
+.restart-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.restart-modal__overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0,0,0,0.45);
+}
+.restart-modal__dialog {
+  position: relative;
+  background: var(--card-bg);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+  padding: 2rem 2.5rem 1.5rem;
+  max-width: 440px;
+  width: 90%;
+  text-align: center;
+}
+.restart-modal__icon {
+  font-size: 2.4rem;
+  margin-bottom: 0.5rem;
+}
+.restart-modal__title {
+  font-family: 'Playfair Display', serif;
+  font-size: 1.3rem;
+  font-weight: 700;
+  margin-bottom: 1rem;
+  color: var(--ink);
+}
+.restart-modal__body p {
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--ink);
+  margin-bottom: 0.6rem;
+}
+.restart-modal__body p:last-child {
+  margin-bottom: 0;
+}
+.restart-modal__hint {
+  font-size: 0.82rem;
+  color: var(--ghost) !important;
+}
+.restart-modal__hint code {
+  background: var(--cream);
+  padding: 0.1em 0.4em;
+  border-radius: 3px;
+  font-size: 0.85em;
+}
+.restart-modal__actions {
+  margin-top: 1.4rem;
+}
+.restart-modal__actions button {
+  min-width: 120px;
+}
+
+/* Dark mode */
+[data-theme="dark"] .restart-modal__dialog {
+  background: var(--paper);
+  border-color: var(--rule);
+}
+[data-theme="dark"] .restart-modal__hint code {
+  background: var(--cream);
+  color: var(--ink);
+}

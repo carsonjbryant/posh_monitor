@@ -570,6 +570,7 @@ def run_recommender(
         Summary dict suitable for returning as a JSON API response.
     """
     _ensure_score_columns()
+    cfg = get_settings()
 
     # Install a StreamHandler on the root logger if no handlers exist yet
     # (i.e. when run as CLI). When imported from viewer.py, the root logger

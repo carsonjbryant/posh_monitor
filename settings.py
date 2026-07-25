@@ -42,7 +42,7 @@ _SETTINGS_FILE = DATA_DIR / "settings.json"
 
 # Settings that require a full scraper restart to take effect.
 # Shown as a badge in the UI.
-RESTART_REQUIRED = {"SCRAPE_INTERVAL_HOURS"}
+RESTART_REQUIRED = {"SCRAPE_INTERVAL_HOURS", "JITTER_SECONDS"}
 
 # Settings that are excluded from the web UI (config-only).
 # Not a list here — simply don't include them in DEFAULTS.

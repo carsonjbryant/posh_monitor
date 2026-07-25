@@ -97,13 +97,14 @@ def _warm_bayes_cache():
     Bayesian Blocks is expensive (~3s on 1500 listings). Skip at startup
     so the viewer starts instantly; compute on first analytics request instead.
     """
-    pass  # lazy — first /api/analytics request triggers computation
+    # No-op — computation is now triggered lazily by /api/analytics
+    pass
 
 
 def main():
     init_db()          # ensures base schema + backfill_attempts column
     _ensure_review_columns()  # viewer-specific columns (reviewed, interested, …)
-    _warm_bayes_cache()  # frontload Bayesian Blocks computation
+    # Note: _warm_bayes_cache() is now a no-op (lazy computation on first request)
 
     parser = argparse.ArgumentParser(description="Poshmark Monitor — Viewer")
     parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")

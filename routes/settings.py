@@ -1,8 +1,12 @@
 """Settings API routes."""
 
+import json
+from pathlib import Path
+
 from flask import Blueprint, jsonify, request
 
-from settings import get_settings, save_settings, needs_restart, RESTART_REQUIRED
+from settings import get_settings, save_settings, RESTART_REQUIRED
+from config import DATA_DIR
 
 settings_bp = Blueprint("settings", __name__)
 
@@ -43,7 +47,7 @@ def _validate(key: str, value) -> str | None:
         return f"{key} must be a boolean"
 
     # Coerce string → int/float for convenience (frontend sometimes sends strings)
-    if isinstance(value, str) and typ in (int, (int, float), (float, int)):
+    if isinstance(value, str) and typ in (int, (int, float)):
         try:
             value = int(value) if typ is int else float(value)
         except (ValueError, TypeError):
@@ -119,7 +123,13 @@ def api_save_settings():
         if key == "JITTER_SECONDS":
             coerced[key] = tuple(value)
         elif key in ("HEADLESS", "DOWNLOAD_IMAGES"):
-            coerced[key] = bool(value)
+            # Pass through JSON booleans; handle string "true"/"false" explicitly
+            if isinstance(value, bool):
+                coerced[key] = value
+            elif isinstance(value, str):
+                coerced[key] = value.lower() in ("true", "1", "yes")
+            else:
+                coerced[key] = bool(value)
         elif isinstance(value, str):
             try:
                 coerced[key] = int(value)
@@ -133,8 +143,6 @@ def api_save_settings():
 
     merged = save_settings(coerced)
 
-    merged = save_settings(updates)
-
     restarted_keys = [k for k in updates if k in RESTART_REQUIRED]
 
     return jsonify({
@@ -142,3 +150,18 @@ def api_save_settings():
         "settings": merged,
         "restart_required": restarted_keys,
     })
+
+
+@settings_bp.route("/api/settings", methods=["DELETE"])
+def api_reset_settings():
+    """DELETE /api/settings — reset all settings to defaults.
+
+    Deletes data/settings.json so defaults from config.py are used.
+    """
+    settings_file = DATA_DIR / "settings.json"
+    try:
+        if settings_file.exists():
+            settings_file.unlink()
+    except OSError:
+        pass  # best-effort deletion
+    return jsonify({"ok": True, "message": "Settings reset to defaults"})

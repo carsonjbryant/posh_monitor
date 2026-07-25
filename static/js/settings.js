@@ -184,11 +184,8 @@ async function resetSettings() {
   }
 
   try {
-    // Delete settings.json by sending empty updates
     await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ updates: {} }),
+      method: "DELETE",
     });
 
     // Reload the page to pick up defaults

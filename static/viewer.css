@@ -1405,10 +1405,10 @@
   padding: 1rem 0 2rem;
   font-family: 'DM Mono', monospace;
   font-size: 0.85rem;
-  color: var(--ink-dim);
+  color: var(--ghost);
   letter-spacing: 0.05em;
 }
 
 [data-theme="dark"] .grid__more-hint {
-  color: var(--ink-dim-dark);
+  color: var(--ghost);
 }

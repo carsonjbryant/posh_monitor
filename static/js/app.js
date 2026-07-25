@@ -233,6 +233,10 @@ async function loadMoreListings() {
   _paginationLoading = true;
   await loadListings(false);  // append, don't reset
   _paginationLoading = false;
+  // Guard against empty response — cap total to prevent re-fetch loop
+  if (_paginationOffset >= _paginationTotal || allListings.length >= _paginationTotal) {
+    _paginationTotal = allListings.length;
+  }
 }
 
 function buildFilterParams() {

@@ -118,6 +118,8 @@ python posh_login.py
 A browser window will open. Log in to Poshmark normally, then press Enter in the terminal. Your session cookies are saved to `data/posh_session.json`.
 
 > **Re-run** this whenever the session expires (typically every few weeks). The viewer shows a session status dot in the masthead — green = active, red = expired.
+>
+> **⚠️ Security**: `data/posh_session.json` contains your Poshmark session credentials. Never commit this file to git. It is excluded via `.gitignore`, but double-check before pushing.
 
 ---
 

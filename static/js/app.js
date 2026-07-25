@@ -10,6 +10,12 @@ let isFocusMode  = false;
 // Boot
 // ══════════════════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', async () => {
+  // Initialise dark mode from localStorage or system preference
+  initDarkMode();
+
+  // Load settings to populate the tagline
+  if (typeof loadSettings === 'function') await loadSettings();
+
   loadStats();
   await loadListings();   // wait for allListings to be populated
   handleUrlParams();      // then jump to listing+mode if specified in URL

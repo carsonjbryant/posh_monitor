@@ -11,7 +11,7 @@ import time
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
-from config import SCRAPE_INTERVAL_HOURS, JITTER_SECONDS
+from settings import get_settings
 
 log = logging.getLogger(__name__)
 
@@ -28,9 +28,13 @@ def start(scrape_fn) -> None:
     `scrape_fn` must be a regular (non-async) callable; async
     execution is handled inside main.py via asyncio.run().
     """
+    cfg = get_settings()
+    interval = cfg["SCRAPE_INTERVAL_HOURS"]
+    jitter = cfg["JITTER_SECONDS"]
+
     _scheduler.add_job(
-        func=_with_jitter(scrape_fn),
-        trigger=IntervalTrigger(hours=SCRAPE_INTERVAL_HOURS),
+        func=_with_jitter(scrape_fn, jitter),
+        trigger=IntervalTrigger(hours=interval),
         id="poshmark_scrape",
         name="Poshmark XXS Men's Shirts Scrape",
         replace_existing=True,
@@ -39,11 +43,11 @@ def start(scrape_fn) -> None:
     )
 
     log.info(
-        "Scheduler started — running every %d hour(s) with %d–%d s jitter. "
+        "Scheduler started — running every %s hour(s) with %s–%s s jitter. "
         "Press Ctrl-C to stop.",
-        SCRAPE_INTERVAL_HOURS,
-        JITTER_SECONDS[0],
-        JITTER_SECONDS[1],
+        interval,
+        jitter[0],
+        jitter[1],
     )
 
     _scheduler.start()
@@ -63,10 +67,10 @@ def stop() -> None:
 
 # ── Private helpers ────────────────────────────────────────────────────────────
 
-def _with_jitter(fn):
+def _with_jitter(fn, jitter_range):
     """Wrap a callable to sleep for a random jitter before executing."""
     def wrapper():
-        delay = random.uniform(*JITTER_SECONDS)
+        delay = random.uniform(*jitter_range)
         log.info("Jitter delay: %.1f seconds before next scrape …", delay)
         time.sleep(delay)
         fn()

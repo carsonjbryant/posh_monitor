@@ -16,7 +16,8 @@ from pathlib import Path
 
 from flask import Flask, render_template, send_from_directory
 
-from config import DB_PATH, IMAGE_DIR, DATA_DIR, RECOMMEND_THRESHOLD
+from config import DB_PATH, IMAGE_DIR, DATA_DIR
+from settings import get_settings
 from storage import init_db
 from viewer_shared import _ensure_review_columns
 
@@ -44,18 +45,21 @@ from routes.listings import listings_bp
 from routes.analytics import analytics_bp
 from routes.posh import posh_bp
 from routes.recommender import recommender_bp
+from routes.settings import settings_bp
 
 app.register_blueprint(listings_bp)
 app.register_blueprint(analytics_bp)
 app.register_blueprint(posh_bp)
 app.register_blueprint(recommender_bp)
+app.register_blueprint(settings_bp)
 
 
 # ── Index route ────────────────────────────────────────────────────────────────
 
 @app.route("/")
 def index():
-    return render_template("index.html", recommend_threshold=RECOMMEND_THRESHOLD)
+    cfg = get_settings()
+    return render_template("index.html", recommend_threshold=cfg["RECOMMEND_THRESHOLD"])
 
 
 # ── Static file routes ─────────────────────────────────────────────────────────

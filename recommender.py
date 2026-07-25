@@ -34,18 +34,15 @@ from pathlib import Path
 import ollama
 from PIL import Image
 
-from config import (
-    DB_PATH, DATA_DIR, IMAGE_DIR, OLLAMA_MODEL,
-    MAX_PROFILE_IMAGES,
-    TASTE_PROFILE_TIMEOUT_S, SCORING_TIMEOUT_S,
-)
+from config import DB_PATH, DATA_DIR, IMAGE_DIR  # paths are not user-configurable
+from settings import get_settings
 
 log = logging.getLogger(__name__)
 log.addHandler(logging.NullHandler())
 
 # ── Configuration ──────────────────────────────────────────────────────────────
 
-def _unload_model() -> None:
+def _unload_model(cfg: dict) -> None:
     """Unload the Ollama model to free memory after scoring completes.
 
     Sends a generate request with keep_alive="0s", which unloads the model
@@ -53,7 +50,7 @@ def _unload_model() -> None:
     """
     try:
         ollama.generate(
-            model=OLLAMA_MODEL,
+            model=cfg["OLLAMA_MODEL"],
             prompt="_unload_",  # Placeholder prompt (ignored when keep_alive=0)
             stream=False,
             keep_alive="0s",
@@ -231,6 +228,7 @@ def _profile_is_stale() -> bool:
 
 
 def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
+    cfg = get_settings()
     """
     Build (or load from cache) the user's taste profile.
     Returns the profile dict.
@@ -278,7 +276,7 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
             f"{i}. {item['title'] or '(no title)'} — {price} — "
             f"Size {item['size'] or '?'}{nwt_tag}{note_text}{desc_text}"
         )
-        if len(images_b64) < MAX_PROFILE_IMAGES:
+        if len(images_b64) < cfg["MAX_PROFILE_IMAGES"]:
             b64 = _load_image_b64(item["local_image"])
             if b64:
                 images_b64.append(b64)
@@ -298,7 +296,7 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
                 f"{i}. {item['title'] or '(no title)'} — {price} — "
                 f"Size {item['size'] or '?'}{nwt_tag}{note_text}{desc_text}"
             )
-            if len(images_b64) < MAX_PROFILE_IMAGES * 2:
+            if len(images_b64) < cfg["MAX_PROFILE_IMAGES"] * 2:
                 b64 = _load_image_b64(item["local_image"])
                 if b64:
                     images_b64.append(b64)
@@ -314,9 +312,9 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         log.info("Attaching %d images to profile prompt", len(images_b64))
 
     try:
-        client = ollama.Client(timeout=TASTE_PROFILE_TIMEOUT_S)
+        client = ollama.Client(timeout=cfg["TASTE_PROFILE_TIMEOUT_S"])
         response = client.chat(
-            model=OLLAMA_MODEL,
+            model=cfg["OLLAMA_MODEL"],
             messages=[
                 {"role": "system", "content": PROFILE_SYSTEM},
                 message,
@@ -346,7 +344,7 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
             "downvoted_count":    len(downvoted),
             "saved_notes_count":  len([s for s in saved if s.get("notes")]),
             "downvoted_notes_count": len([d for d in downvoted if d.get("notes")]),
-            "model":              OLLAMA_MODEL,
+            "model":              cfg["OLLAMA_MODEL"],
         },
         "profile": profile,
     }
@@ -451,6 +449,7 @@ def score_listings(
     Returns:
         (scored_count, skipped_count)
     """
+    cfg = get_settings()
     if not profile:
         log.warning("Empty taste profile — skipping scoring")
         return 0, 0
@@ -478,7 +477,7 @@ def score_listings(
     skipped = 0
 
     # Reuse one Ollama client and one DB connection for the entire run
-    client = ollama.Client(timeout=SCORING_TIMEOUT_S)
+    client = ollama.Client(timeout=cfg["SCORING_TIMEOUT_S"])
     with _connect() as conn:
         for i, item in enumerate(listings, 1):
             if progress_cb:
@@ -505,7 +504,7 @@ def score_listings(
 
             try:
                 response = client.chat(
-                    model=OLLAMA_MODEL,
+                    model=cfg["OLLAMA_MODEL"],
                     messages=[
                         {"role": "system", "content": SCORE_SYSTEM},
                         message,
@@ -604,7 +603,7 @@ def run_recommender(
         }
     finally:
         # Always unload the model after scoring completes
-        _unload_model()
+        _unload_model(cfg)
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────────

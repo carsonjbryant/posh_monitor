@@ -17,7 +17,7 @@
   <div class="masthead__top">
     <div>
       <a href="/" class="masthead__logo" title="Home">POSH <span>Monitor</span></a>
-      <div class="masthead__tagline">Men &mdash; Shirts &mdash; XXS &mdash; New York City
+      <div class="masthead__tagline" id="tagline">—
         <span class="session-dot" id="session-dot" title="Poshmark session status"></span>
       </div>
     </div>
@@ -43,6 +43,8 @@
       <button class="btn-recommend" id="btn-recommend" onclick="startRecommender()">✦ Recommend</button>
       <button class="btn-analytics" id="btn-analytics" onclick="toggleAnalytics()">↗ Analytics</button>
       <button class="btn-mode" id="btn-mode" onclick="toggleMode()">⊞ Focus Mode</button>
+      <button class="btn-settings" id="btn-settings" onclick="toggleSettings()">⚙ Settings</button>
+      <button class="btn-dark" id="btn-dark" onclick="toggleDarkMode()" title="Toggle dark mode">◐</button>
     </div>
   </div>
 
@@ -266,6 +268,141 @@
   </div>
 </div>
 
+<!-- ═══════════════════════════════════════
+     SETTINGS PANEL
+═══════════════════════════════════════════ -->
+<div id="settings-view">
+  <div class="settings-header">
+    <span class="settings-title">Settings</span>
+    <button class="settings-close" onclick="toggleSettings()">✕ Close</button>
+  </div>
+
+  <div class="settings-warning" id="settings-restart-warn" style="display:none">
+    ⚠ Some changes require a <code>main.py</code> restart to take effect.
+  </div>
+
+  <form id="settings-form" onsubmit="event.preventDefault(); saveSettings();">
+
+    <!-- Scrape Target -->
+    <fieldset class="settings-fieldset">
+      <legend>Scrape Target</legend>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-SEARCH_URL">Search URL</label>
+        <input type="text" id="cfg-SEARCH_URL" class="settings-input settings-input--wide">
+        <small class="settings-help">Full Poshmark search URL with query params.</small>
+      </div>
+    </fieldset>
+
+    <!-- Scraper Behaviour -->
+    <fieldset class="settings-fieldset">
+      <legend>Scraper Behaviour</legend>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-SCROLL_ITERATIONS">Scroll Iterations</label>
+        <input type="number" id="cfg-SCROLL_ITERATIONS" class="settings-input settings-input--short" min="1" max="50">
+        <small class="settings-help">Number of scroll steps per run (~8 listings each).</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-SCROLL_PAUSE_MS">Scroll Pause (ms)</label>
+        <input type="number" id="cfg-SCROLL_PAUSE_MS" class="settings-input settings-input--short" min="1000">
+        <small class="settings-help">Milliseconds to wait between scrolls.</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-PAGE_LOAD_TIMEOUT">Page Load Timeout (ms)</label>
+        <input type="number" id="cfg-PAGE_LOAD_TIMEOUT" class="settings-input settings-input--short" min="5000">
+        <small class="settings-help">How long to wait for listing selector.</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-HEADLESS">Headless Browser</label>
+        <input type="checkbox" id="cfg-HEADLESS">
+        <small class="settings-help">Run browser without UI. Uncheck for debugging.</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-JITTER_MIN">Jitter (seconds)</label>
+        <div class="jitter-pair">
+          <input type="number" id="cfg-JITTER_MIN" class="settings-input settings-input--short" min="0" placeholder="min">
+          <span class="jitter-sep">–</span>
+          <input type="number" id="cfg-JITTER_MAX" class="settings-input settings-input--short" min="0" placeholder="max">
+        </div>
+        <small class="settings-help">Random extra delay between runs (min, max).</small>
+      </div>
+    </fieldset>
+
+    <!-- Scheduler -->
+    <fieldset class="settings-fieldset">
+      <legend>Scheduler</legend>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-SCRAPE_INTERVAL_HOURS">Scrape Interval (hours)</label>
+        <input type="number" id="cfg-SCRAPE_INTERVAL_HOURS" class="settings-input settings-input--short" min="0.5" step="0.5">
+        <small class="settings-help">⚠ Requires <code>main.py</code> restart to take effect.</small>
+      </div>
+    </fieldset>
+
+    <!-- Image Downloads -->
+    <fieldset class="settings-fieldset">
+      <legend>Image Downloads</legend>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-DOWNLOAD_IMAGES">Download Images</label>
+        <input type="checkbox" id="cfg-DOWNLOAD_IMAGES">
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-IMAGE_TIMEOUT_S">Image Timeout (seconds)</label>
+        <input type="number" id="cfg-IMAGE_TIMEOUT_S" class="settings-input settings-input--short" min="1" max="60">
+        <small class="settings-help">Seconds before an image download is abandoned.</small>
+      </div>
+    </fieldset>
+
+    <!-- Backfill -->
+    <fieldset class="settings-fieldset">
+      <legend>Backfill</legend>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-BACKFILL_LIMIT_PER_RUN">Backfill Limit Per Run</label>
+        <input type="number" id="cfg-BACKFILL_LIMIT_PER_RUN" class="settings-input settings-input--short" min="1">
+        <small class="settings-help">Max listings to backfill per scrape cycle.</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-BACKFILL_MAX_ATTEMPTS">Backfill Max Attempts</label>
+        <input type="number" id="cfg-BACKFILL_MAX_ATTEMPTS" class="settings-input settings-input--short" min="1" max="10">
+        <small class="settings-help">Max retries per listing before giving up.</small>
+      </div>
+    </fieldset>
+
+    <!-- Recommender -->
+    <fieldset class="settings-fieldset">
+      <legend>Recommender</legend>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-OLLAMA_MODEL">Ollama Model</label>
+        <input type="text" id="cfg-OLLAMA_MODEL" class="settings-input settings-input--medium">
+        <small class="settings-help">Model name, e.g. <code>qwen3.5:9b</code>.</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-MAX_PROFILE_IMAGES">Max Profile Images</label>
+        <input type="number" id="cfg-MAX_PROFILE_IMAGES" class="settings-input settings-input--short" min="1" max="50">
+        <small class="settings-help">Images included in taste profile. More = richer profile, slower.</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-RECOMMEND_THRESHOLD">Recommend Threshold</label>
+        <input type="number" id="cfg-RECOMMEND_THRESHOLD" class="settings-input settings-input--short" min="0" max="10" step="1">
+        <small class="settings-help">Score threshold above which a listing is "recommended".</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-TASTE_PROFILE_TIMEOUT_S">Profile Build Timeout (s)</label>
+        <input type="number" id="cfg-TASTE_PROFILE_TIMEOUT_S" class="settings-input settings-input--short" min="30">
+        <small class="settings-help">Ollama API timeout for taste profile build.</small>
+      </div>
+      <div class="settings-row">
+        <label class="settings-label" for="cfg-SCORING_TIMEOUT_S">Scoring Timeout (s)</label>
+        <input type="number" id="cfg-SCORING_TIMEOUT_S" class="settings-input settings-input--short" min="10">
+        <small class="settings-help">Ollama API timeout for scoring.</small>
+      </div>
+    </fieldset>
+
+    <div class="settings-actions">
+      <button type="submit" class="btn-filter">Save Settings</button>
+      <button type="button" class="btn-reset" onclick="resetSettings()">Reset to Defaults</button>
+    </div>
+  </form>
+</div>
+
 <!-- Pass config as global -->
 <script>const RECOMMEND_THRESHOLD = {{ recommend_threshold }};</script>
 
@@ -274,6 +411,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 
 <!-- App scripts (load in dependency order) -->
+<script src="/static/js/settings.js"></script>
 <script src="/static/js/app.js"></script>
 <script src="/static/js/listings.js"></script>
 <script src="/static/js/focus.js"></script>

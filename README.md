@@ -17,7 +17,7 @@ This tool scrapes Poshmark.com, which may violate their [Terms of Service](https
 - **Automated scraping** — Playwright-based browser automation scrolls through Poshmark search results and extracts listing data.
 - **SQLite storage** — All listings are persisted in a local database with deduplication via upsert.
 - **Backfill** — After each scrape, missing fields (images, titles, prices, descriptions) are recovered by revisiting listing detail pages.
-- **Web viewer** — Flask-based UI with grid and focus modes, comprehensive filtering (keyword, price, NWT, reviewed, saved, downvoted, sort, score range), keyboard shortcuts, and deep-linking.
+- **Web viewer** — Flask-based UI with grid and focus modes, comprehensive filtering (keyword, price, NWT, reviewed, saved, downvoted, sort, score range), keyboard shortcuts, deep-linking, infinite scroll pagination, dark mode, and an in-browser settings page.
 - **AI recommender** — Builds a taste profile from your saved and downvoted listings using a local Ollama model, then scores every new listing against that profile.
 - **Auto-save to Poshmark** — Click "Save" in the viewer to save listings directly on your Poshmark account via session cookies.
 - **Scheduled runs** — Scrapes every 4 hours with randomized jitter to avoid detection patterns.
@@ -249,9 +249,11 @@ python viewer.py --port 5001 --host 0.0.0.0
 
 | Feature | Description |
 | --- | --- |
-| Grid view | Browse all listings in a card grid |
-| Focus mode | View one listing at a time with description, image, and AI score |
+| Grid view | Browse listings in a card grid (loads 200 initially, auto-fetches on scroll) |
+| Focus mode | View one listing at a time; auto-loads more when hitting the loaded boundary |
 | Filter bar | 10 controls: keyword, price range, NWT, reviewed, saved, downvoted, since, sort, score filter, score range |
+| Settings page | Adjust scrape interval, scroll settings, dark mode toggle, and more — saved to `data/settings.json` |
+| Dark mode | Toggle in settings, persisted in browser `localStorage` |
 | ✦ Recommend | Builds/refreshes taste profile and scores all unscored listings |
 | ☆ Save | Saves the listing directly on your Poshmark account (requires session) |
 | Deep-linking | Right-click a card → open in new tab → auto-opens focus mode for that listing |
@@ -360,6 +362,14 @@ All settings are in `config.py`:
 **Scheduler won't stop**
 - Press `Ctrl+C` in the terminal running `main.py`. The scheduler catches SIGINT and shuts down cleanly. On Windows, `Ctrl+C` is the only supported signal.
 
+### Settings Page
+
+The viewer has a built-in settings page (click the gear icon) where you can adjust most configuration values without editing `config.py`. Changes are saved to `data/settings.json` and take effect at the next scrape cycle.
+
+**Settings requiring a `main.py` restart:** `SCRAPE_INTERVAL_HOURS` (scheduler already started). Other settings apply on the next scrape.
+
+**Settings excluded from the UI:** `USER_AGENT`, `DB_PATH`, `DATA_DIR`, `IMAGE_DIR`, `BASE_DIR` (these should not be changed by users).
+
 ### Log Files
 
 - `data/monitor.log` — Scraper and scheduler logs
@@ -398,6 +408,8 @@ data/
 - **Backfill** — After each scrape, up to 50 listings with missing fields are revisited to recover data. Listings that fail 5 backfill attempts are permanently skipped.
 - **Deduplication** — `storage.save_listings()` uses SQLite `ON CONFLICT` upsert, so re-scraping the same listings is safe.
 - **Score columns** — Added to the database automatically on first recommender run.
+- **Pagination** — The viewer loads 200 listings initially, then auto-fetches more as you scroll. Focus mode lazy-loads when hitting the loaded boundary. The "Scroll for more" hint appears in grid mode when more listings are available.
+- **Settings sync** — `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both. Changes to `SCRAPE_INTERVAL_HOURS` require a `main.py` restart; other settings apply on the next scrape cycle.
 
 ---
 

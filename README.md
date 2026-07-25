@@ -415,4 +415,4 @@ data/
 
 ## License
 
-Private project.
+[MIT](LICENSE)

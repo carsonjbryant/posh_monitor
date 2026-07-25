@@ -197,7 +197,7 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
 
 11. **Signal handling**: `main.py` installs SIGINT/SIGTERM handlers that call `sched.stop()` + `sys.exit(0)`. SIGTERM is skipped on Windows (`sys.platform != "win32"`) because `signal.signal(SIGTERM)` raises `OSError` on that platform.
 
-12. **Settings sync**: `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both. Changes to `SCRAPE_INTERVAL_HOURS` require a `main.py` restart; other settings apply on the next scrape cycle. `USER_AGENT`, `DB_PATH`, `DATA_DIR`, `IMAGE_DIR`, `BASE_DIR` are excluded from the UI.
+12. **Settings sync**: `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both. Changes to `SCRAPE_INTERVAL_HOURS` or `JITTER_SECONDS` require a `main.py` restart; other settings apply on the next scrape cycle. `USER_AGENT`, `DB_PATH`, `DATA_DIR`, `IMAGE_DIR`, `BASE_DIR` are excluded from the UI.
 
 13. **Pagination**: The viewer loads 200 listings initially (`LIST_PAGE_SIZE = 200`), then auto-fetches more as the user scrolls. Focus mode lazy-loads when hitting the loaded boundary. Grid mode shows a "Scroll for more" hint when `loaded < total`. The `/api/listings` endpoint accepts `limit` and `offset` query params, returning `{listings: [...], total: N}`.
 

@@ -366,7 +366,7 @@ All settings are in `config.py`:
 
 The viewer has a built-in settings page (click the gear icon) where you can adjust most configuration values without editing `config.py`. Changes are saved to `data/settings.json` and take effect at the next scrape cycle.
 
-**Settings requiring a `main.py` restart:** `SCRAPE_INTERVAL_HOURS` (scheduler already started). Other settings apply on the next scrape.
+**Settings requiring a `main.py` restart:** `SCRAPE_INTERVAL_HOURS`, `JITTER_SECONDS` (scheduler already started). Other settings apply on the next scrape.
 
 **Settings excluded from the UI:** `USER_AGENT`, `DB_PATH`, `DATA_DIR`, `IMAGE_DIR`, `BASE_DIR` (these should not be changed by users).
 
@@ -409,7 +409,7 @@ data/
 - **Deduplication** — `storage.save_listings()` uses SQLite `ON CONFLICT` upsert, so re-scraping the same listings is safe.
 - **Score columns** — Added to the database automatically on first recommender run.
 - **Pagination** — The viewer loads 200 listings initially, then auto-fetches more as you scroll. Focus mode lazy-loads when hitting the loaded boundary. The "Scroll for more" hint appears in grid mode when more listings are available.
-- **Settings sync** — `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both. Changes to `SCRAPE_INTERVAL_HOURS` require a `main.py` restart; other settings apply on the next scrape cycle.
+- **Settings sync** — `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both. Changes to `SCRAPE_INTERVAL_HOURS` or `JITTER_SECONDS` require a `main.py` restart; other settings apply on the next scrape cycle.
 
 ---
 

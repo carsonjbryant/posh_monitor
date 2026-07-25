@@ -68,6 +68,9 @@ async function loadSettings() {
     const data = await res.json();
     populateSettingsForm(data.settings);
     updateTagline(data.settings.SEARCH_URL);
+    // Remember original scheduler settings for restart-reminder comparison
+    window._originalScrapeInterval = data.settings.SCRAPE_INTERVAL_HOURS;
+    window._originalJitter = data.settings.JITTER_SECONDS;
     window._settingsLoaded = true;
   } catch (err) {
     console.error("Failed to load settings:", err);
@@ -118,6 +121,10 @@ async function saveSettings() {
   const get = (id) => document.getElementById(id).value;
   const getBool = (id) => document.getElementById(id).checked;
 
+  // Compare against the value loaded from the server (not the DOM — user may have typed already)
+  const oldInterval = window._originalScrapeInterval ?? 4; // 4 is config.py default
+  const oldJitter = window._originalJitter ?? [30, 120]; // config.py default
+
   updates["SEARCH_URL"] = get("cfg-SEARCH_URL");
   updates["SCROLL_ITERATIONS"] = parseInt(get("cfg-SCROLL_ITERATIONS"), 10);
   updates["SCROLL_PAUSE_MS"] = parseInt(get("cfg-SCROLL_PAUSE_MS"), 10);
@@ -164,7 +171,7 @@ async function saveSettings() {
     const newUrl = document.getElementById("cfg-SEARCH_URL").value;
     updateTagline(newUrl);
 
-    // Show restart warning if needed
+    // Show restart warning banner
     const warnEl = document.getElementById("settings-restart-warn");
     if (data.restart_required && data.restart_required.length > 0) {
       warnEl.style.display = "block";
@@ -173,9 +180,42 @@ async function saveSettings() {
       warnEl.style.display = "none";
     }
 
+    // Show restart reminder modal if any restart-required setting was changed
+    const newInterval = updates["SCRAPE_INTERVAL_HOURS"];
+    const newJitter = updates["JITTER_SECONDS"];
+    const intervalChanged = newInterval !== oldInterval;
+    const jitterChanged = JSON.stringify(newJitter) !== JSON.stringify(oldJitter);
+    if (intervalChanged || jitterChanged) {
+      showRestartModal({ interval: [oldInterval, newInterval], jitter: [oldJitter, newJitter] });
+    }
+    // Update the tracked values so future saves compare against the new values
+    window._originalScrapeInterval = newInterval;
+    window._originalJitter = newJitter;
+
   } catch (err) {
     toast("Failed to save settings: " + err.message, "error");
   }
+}
+
+// ── Restart reminder modal ─────────────────────────────────────────────────────
+
+function showRestartModal(changes) {
+  const modal = document.getElementById("restart-modal");
+  const body = modal.querySelector(".restart-modal__body");
+  const parts = [];
+  if (changes.interval[0] !== changes.interval[1]) {
+    parts.push(`Scrape Interval from <strong>${changes.interval[0]}</strong> to <strong>${changes.interval[1]}</strong> hours`);
+  }
+  if (changes.jitter[0] !== changes.jitter[1]) {
+    parts.push(`Jitter from <strong>${changes.jitter[0]}</strong> to <strong>${changes.jitter[1]}</strong> seconds`);
+  }
+  body.innerHTML = `<p>You changed ${parts.join(" and ")}.</p>` +
+    `<p class="restart-modal__hint">The scheduler runs inside <code>main.py</code>. Restart it for the new settings to take effect.</p>`;
+  modal.style.display = "flex";
+}
+
+function closeRestartModal() {
+  document.getElementById("restart-modal").style.display = "none";
 }
 
 async function resetSettings() {

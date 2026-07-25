@@ -1412,3 +1412,75 @@
 [data-theme="dark"] .grid__more-hint {
   color: var(--ghost);
 }
+
+/* ── Restart reminder modal ── */
+.restart-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.restart-modal__overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0,0,0,0.45);
+}
+.restart-modal__dialog {
+  position: relative;
+  background: var(--card-bg);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+  padding: 2rem 2.5rem 1.5rem;
+  max-width: 440px;
+  width: 90%;
+  text-align: center;
+}
+.restart-modal__icon {
+  font-size: 2.4rem;
+  margin-bottom: 0.5rem;
+}
+.restart-modal__title {
+  font-family: 'Playfair Display', serif;
+  font-size: 1.3rem;
+  font-weight: 700;
+  margin-bottom: 1rem;
+  color: var(--ink);
+}
+.restart-modal__body p {
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--ink);
+  margin-bottom: 0.6rem;
+}
+.restart-modal__body p:last-child {
+  margin-bottom: 0;
+}
+.restart-modal__hint {
+  font-size: 0.82rem;
+  color: var(--ghost) !important;
+}
+.restart-modal__hint code {
+  background: var(--cream);
+  padding: 0.1em 0.4em;
+  border-radius: 3px;
+  font-size: 0.85em;
+}
+.restart-modal__actions {
+  margin-top: 1.4rem;
+}
+.restart-modal__actions button {
+  min-width: 120px;
+}
+
+/* Dark mode */
+[data-theme="dark"] .restart-modal__dialog {
+  background: var(--paper);
+  border-color: var(--rule);
+}
+[data-theme="dark"] .restart-modal__hint code {
+  background: var(--cream);
+  color: var(--ink);
+}

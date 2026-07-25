@@ -403,6 +403,21 @@
   </form>
 </div>
 
+<!-- ═══════════════════════════════════════════
+     RESTART REMINDER MODAL
+═══════════════════════════════════════════ -->
+<div id="restart-modal" class="restart-modal" style="display:none">
+  <div class="restart-modal__overlay" onclick="closeRestartModal()"></div>
+  <div class="restart-modal__dialog">
+    <div class="restart-modal__icon">⚠</div>
+    <div class="restart-modal__title">Scraper Restart Required</div>
+    <div class="restart-modal__body"></div>
+    <div class="restart-modal__actions">
+      <button class="btn-filter" onclick="closeRestartModal()">Got it</button>
+    </div>
+  </div>
+</div>
+
 <!-- Pass config as global -->
 <script>const RECOMMEND_THRESHOLD = {{ recommend_threshold }};</script>
 

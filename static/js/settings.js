@@ -62,6 +62,7 @@ function toggleSettings() {
 }
 
 async function loadSettings() {
+  const t0 = performance.now();
   try {
     const res = await fetch("/api/settings");
     const data = await res.json();
@@ -71,6 +72,7 @@ async function loadSettings() {
   } catch (err) {
     console.error("Failed to load settings:", err);
   }
+  console.log(`[perf] /api/settings: ${(performance.now() - t0).toFixed(0)}ms`);
 }
 
 function populateSettingsForm(settings) {

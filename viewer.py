@@ -12,9 +12,10 @@ Then open http://localhost:5000 in your browser.
 import argparse
 import logging
 import sys
+import time
 from pathlib import Path
 
-from flask import Flask, render_template, send_from_directory
+from flask import Flask, request, render_template, send_from_directory
 
 from config import DB_PATH, IMAGE_DIR, DATA_DIR
 from settings import get_settings
@@ -38,6 +39,20 @@ logging.basicConfig(
 )
 
 app = Flask(__name__)
+
+
+@app.before_request
+def _log_start():
+    request.start_time = time.time()
+
+
+@app.after_request
+def _log_timing(response):
+    if request.path.startswith("/api/"):
+        elapsed = time.time() - getattr(request, "start_time", time.time())
+        logging.info("%s %s -> %d in %.3fs", request.method, request.path, response.status_code, elapsed)
+    return response
+
 
 # ── Register blueprints ────────────────────────────────────────────────────────
 
@@ -77,22 +92,12 @@ def serve_kde_js():
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
 def _warm_bayes_cache():
-    """Pre-compute Bayesian Blocks at startup so the first analytics request is fast."""
-    import time
-    from routes.analytics import _bayes_lock, _bayes_cache
-    from viewer_shared import _connect
-    from bayesian_blocks import bayesian_blocks_log_transform
+    """Lazy-warm: compute Bayesian Blocks only if cache is empty.
 
-    with _connect() as conn:
-        prices = [r["price"] for r in conn.execute(
-            "SELECT price FROM listings WHERE price IS NOT NULL AND price > 0 ORDER BY price"
-        ).fetchall()]
-
-    if prices:
-        with _bayes_lock:
-            _bayes_cache["bins"] = bayesian_blocks_log_transform(prices)
-            _bayes_cache["computed_at"] = time.time()
-            print(f"  Bayesian blocks cached ({len(_bayes_cache['bins'])} bins)")
+    Bayesian Blocks is expensive (~3s on 1500 listings). Skip at startup
+    so the viewer starts instantly; compute on first analytics request instead.
+    """
+    pass  # lazy — first /api/analytics request triggers computation
 
 
 def main():
@@ -105,7 +110,7 @@ def main():
     parser.add_argument("--port", default=5000, type=int, help="Port to bind (default: 5000)")
     args = parser.parse_args()
 
-    print(f"\n  POSH MONITOR  →  http://{args.host}:{args.port}\n")
+    print(f"\n  POSH MONITOR  ->  http://{args.host}:{args.port}\n")
     app.run(host=args.host, port=args.port, debug=False)
 
 

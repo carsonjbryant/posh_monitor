@@ -85,6 +85,10 @@ def api_listings():
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
+    # Pagination
+    limit    = request.args.get("limit",  type=int)  # None = no limit
+    offset   = request.args.get("offset", type=int, default=0)
+
     sql = f"""
         SELECT listing_id, lister_id, title, price, size,
                is_nwt, title_says_nwt, post_url, image_url,
@@ -97,9 +101,17 @@ def api_listings():
     """
 
     with _connect() as conn:
-        rows = conn.execute(sql, params).fetchall()
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            rows = conn.execute(sql, params + [limit, offset]).fetchall()
+        else:
+            rows = conn.execute(sql, params).fetchall()
 
-    return jsonify([dict(r) for r in rows])
+        # Total count (for frontend to know when to stop)
+        count_sql = f"SELECT COUNT(*) FROM listings {where}"
+        total = conn.execute(count_sql, params).fetchone()[0]
+
+    return jsonify({"listings": [dict(r) for r in rows], "total": total})
 
 
 @listings_bp.route("/api/review/<listing_id>", methods=["POST"])

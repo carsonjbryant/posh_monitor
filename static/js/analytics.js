@@ -31,30 +31,69 @@ function onThemeChange() {
   if (_analyticsOpen) loadAnalytics();
 }
 
+// ── Loading indicator ─────────────────────────────────────────────
+// The analytics fetch is usually fast (~0.04s cached, ~1s cold while
+// Bayesian blocks compute) but grows with data size, so show a spinner
+// while it's in flight. It only appears after a short delay so warm
+// loads never flash it.
+let _anLoaderTimer = null;
+
+function _anLoaderShow() {
+  clearTimeout(_anLoaderTimer);
+  const loader = document.getElementById('an-loader');
+  loader.classList.remove('an-loader--error');
+  document.getElementById('an-loader-msg').textContent = 'Loading analytics…';
+  _anLoaderTimer = setTimeout(() => {
+    document.getElementById('analytics-view').classList.add('is-loading');
+  }, 200);
+}
+
+function _anLoaderHide() {
+  clearTimeout(_anLoaderTimer);
+  document.getElementById('analytics-view').classList.remove('is-loading');
+}
+
+function _anLoaderError(msg) {
+  clearTimeout(_anLoaderTimer);
+  const loader = document.getElementById('an-loader');
+  loader.classList.add('an-loader--error');
+  document.getElementById('an-loader-msg').textContent = msg;
+  document.getElementById('analytics-view').classList.add('is-loading');
+}
+
 async function loadAnalytics() {
+  _anLoaderShow();
   console.time('loadAnalytics total');
-  // Always fetch bayes=1 so adaptive bins are pre-cached — toggle never needs a re-fetch
-  const r    = await fetch('/api/analytics?bayes=1');
-  const data = await r.json();
-  console.timeLog('loadAnalytics total', 'fetch done');
-  _lastBayesBins = data.bayes_bins ?? null;   // cache once; never wiped by re-renders
-  console.time('renderSummary');
-  renderSummary(data.breakdown);
-  console.timeEnd('renderSummary');
-  console.time('renderScoreHist');
-  renderScoreHist(data.score_hist, data.breakdown);
-  console.timeEnd('renderScoreHist');
-  console.time('renderPriceHist');
-  renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown,
-                  _useBayesBlocks ? _lastBayesBins : null);
-  console.timeEnd('renderPriceHist');
-  console.time('renderGrowth');
-  renderGrowth(data.cumulative);
-  console.timeEnd('renderGrowth');
-  console.time('renderRuns');
-  renderRuns(data.runs);
-  console.timeEnd('renderRuns');
-  console.timeEnd('loadAnalytics total');
+  try {
+    // Always fetch bayes=1 so adaptive bins are pre-cached — toggle never needs a re-fetch
+    const r    = await fetch('/api/analytics?bayes=1');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    console.timeLog('loadAnalytics total', 'fetch done');
+    _lastBayesBins = data.bayes_bins ?? null;   // cache once; never wiped by re-renders
+    console.time('renderSummary');
+    renderSummary(data.breakdown);
+    console.timeEnd('renderSummary');
+    console.time('renderScoreHist');
+    renderScoreHist(data.score_hist, data.breakdown);
+    console.timeEnd('renderScoreHist');
+    console.time('renderPriceHist');
+    renderPriceHist(data.price_buckets, data.price_values, data.overflow_count, data.breakdown,
+                    _useBayesBlocks ? _lastBayesBins : null);
+    console.timeEnd('renderPriceHist');
+    console.time('renderGrowth');
+    renderGrowth(data.cumulative);
+    console.timeEnd('renderGrowth');
+    console.time('renderRuns');
+    renderRuns(data.runs);
+    console.timeEnd('renderRuns');
+    _anLoaderHide();
+  } catch (err) {
+    console.error('loadAnalytics failed:', err);
+    _anLoaderError("⚠ Couldn't load analytics — check the server log");
+  } finally {
+    console.timeEnd('loadAnalytics total');
+  }
 }
 
 // ── Chart.js shared defaults ───────────────────────────────────────

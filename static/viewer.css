@@ -860,6 +860,34 @@
   }
   .analytics-close:hover { border-color: var(--accent); color: var(--accent); }
 
+  /* Loading / error indicator (shown while /api/analytics is in flight) */
+  .an-loader {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    min-height: 55vh;
+    color: var(--ghost);
+    font-family: 'DM Mono', monospace;
+    font-size: 0.8rem;
+    letter-spacing: 0.05em;
+  }
+  #analytics-view.is-loading .an-loader                       { display: flex; }
+  #analytics-view.is-loading .an-summary,
+  #analytics-view.is-loading .an-row                          { display: none; }
+  .an-loader__spinner {
+    width: 32px;
+    height: 32px;
+    border: 3px solid var(--rule);
+    border-top-color: var(--ink);
+    border-radius: 50%;
+    animation: an-spin 0.9s linear infinite;
+  }
+  @keyframes an-spin { to { transform: rotate(360deg); } }
+  .an-loader--error                     { color: var(--accent); }
+  .an-loader--error .an-loader__spinner { display: none; }
+
   /* Summary stat cards */
   .an-summary {
     display: flex;

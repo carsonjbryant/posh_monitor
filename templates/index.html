@@ -223,6 +223,12 @@
     <button class="analytics-close" onclick="toggleAnalytics()">✕ Close</button>
   </div>
 
+  <!-- Loading / error indicator (shown while /api/analytics is in flight) -->
+  <div class="an-loader" id="an-loader">
+    <div class="an-loader__spinner"></div>
+    <div class="an-loader__msg" id="an-loader-msg">Loading analytics…</div>
+  </div>
+
   <!-- Summary cards -->
   <div class="an-summary" id="an-summary"></div>
 

@@ -45,12 +45,12 @@ main.py (entrypoint + scheduler)
  ├── parser.py          — BeautifulSoup parsing (extract listing data)
  ├── storage.py         — SQLite + image download
  ├── backfill_images.py — Recover missing fields from detail pages
- └── recommender.py     — Ollama-based taste profile + scoring
-                          └── viewer.py (Flask web UI, triggers recommender)
-                             ├── routes/      — Flask blueprints (listings, analytics, posh, recommender)
-                             ├── templates/   — HTML template
-                             ├── static/      — CSS + JS modules
-                             └── viewer_shared.py — shared state and DB helpers
+ ├── recommender.py     — Ollama-based taste profile + scoring
+ └── viewer.py (Flask web UI, triggers recommender)
+     ├── routes/        — Flask blueprints (listings, analytics, posh, recommender, settings)
+     ├── templates/     — HTML template
+     ├── static/        — CSS + JS modules
+     └── viewer_shared.py — shared state and DB helpers
 ```
 
 ---
@@ -253,6 +253,7 @@ python viewer.py --port 5001 --host 0.0.0.0
 | --- | --- |
 | Grid view | Browse listings in a card grid (loads 200 initially, auto-fetches on scroll) |
 | Focus mode | View one listing at a time; auto-loads more when hitting the loaded boundary |
+| Analytics | Score distribution, price histogram (fixed-width and Bayesian Blocks bins), listings over time, and scrape run history — opens from the ↗ Analytics button |
 | Filter bar | 10 controls: keyword, price range, NWT, reviewed, saved, downvoted, since, sort, score filter, score range |
 | Settings page | Adjust scrape interval, scroll settings, dark mode toggle, and more — saved to `data/settings.json` |
 | Dark mode | Toggle in settings, persisted in browser `localStorage` |
@@ -260,13 +261,14 @@ python viewer.py --port 5001 --host 0.0.0.0
 | ☆ Save | Saves the listing directly on your Poshmark account (requires session) |
 | Deep-linking | Right-click a card → open in new tab → auto-opens focus mode for that listing |
 
-**Keyboard shortcuts (focus mode):**
+**Keyboard shortcuts:**
 
 | Key | Action |
 | --- | --- |
 | `←/→` | Navigate to previous/next listing |
 | `S` | Save/unsave listing |
 | `R` | Mark as reviewed |
+| `N` | Focus notes |
 | `D` | Toggle downvote |
 | `O` | Open listing on Poshmark |
 | `F` | Toggle between grid and focus mode |

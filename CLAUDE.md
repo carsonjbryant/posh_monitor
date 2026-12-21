@@ -183,7 +183,7 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
 6. **Focus mode**: Displays listing image, description, and recommender score. Auto-marks listing as reviewed when displayed.
 
    Keyboard shortcuts:
-   - `F`: toggle Grid Mode/Focus Mode from UI
+   - `F`: toggle Grid Mode/Focus Mode
    - `←/→`: navigate
    - `S`: save/unsave
    - `R`: mark seen
@@ -201,7 +201,7 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
    - `_ensure_score_columns()` in `recommender.py` adds `score`, `score_reason`
    - `storage.init_db()` adds `backfill_attempts`
 
-10. **Analytics**: The `/api/analytics` endpoint returns score histogram, price histogram ($10-wide buckets up to $250), optional Bayesian Blocks adaptive bins (`?bayes=1`), cumulative listings over time, scrape run history (last 60), and a summary breakdown. Bayesian Blocks are cached with a 3-hour TTL and computed lazily on first request (no startup block).
+10. **Analytics**: The `/api/analytics` endpoint returns score histogram, price histogram ($10-wide buckets up to $250), optional Bayesian Blocks adaptive bins (`?bayes=1`), cumulative listings over time, scrape run history (last 60), and a summary breakdown. Bayesian Blocks are cached with a TTL of `SCRAPE_INTERVAL_HOURS` (default 4h) and computed lazily on first request (no startup block).
 
 11. **Signal handling**: `main.py` installs SIGINT/SIGTERM handlers that call `sched.stop()` + `sys.exit(0)`. SIGTERM is skipped on Windows (`sys.platform != "win32"`) because `signal.signal(SIGTERM)` raises `OSError` on that platform.
 

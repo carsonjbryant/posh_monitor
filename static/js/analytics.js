@@ -8,6 +8,7 @@ let _lastPriceBuckets     = null;
 let _lastPriceValues      = null;
 let _lastOverflowCount    = 0;
 let _lastBreakdown        = null;
+let _lastBayesBins        = null;
 
 function toggleAnalytics() {
   _analyticsOpen = !_analyticsOpen;
@@ -276,8 +277,6 @@ function _markerPlugin(ceiling, color, overflowCount) {
 // ── Price chart method toggles ───────────────────────────────────────
 let _priceMethods = new Set(['lognormal']);
 let _useBayesBlocks = false;
-let _lastBayesBins = null;
-
 function _methodColor(m) {
   return m === 'gaussian' ? 'gaussian' : m === 'logKde' ? 'logkde' : m === 'bayes' ? 'bayes' : 'lognormal';
 }

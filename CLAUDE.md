@@ -103,6 +103,14 @@ python recommender.py --rescore-all
 python recommender.py --rescore-downvoted
 ```
 
+Windows launchers (use the repo's `.venv`):
+
+```powershell
+.\run_main.ps1                # run scraper + scheduler
+.\run_viewer.ps1              # run Flask viewer
+.\run_main_and_viewer.ps1     # both, in separate Windows Terminal tabs
+```
+
 ## Configuration (config.py)
 
 Edit these values to change behavior:

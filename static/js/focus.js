@@ -185,7 +185,6 @@ function toggleMode(startIndex = 0) {
       patch(item.listing_id, { reviewed: true });
     }
     renderFocus();
-    loadStats();
   } else {
     renderGrid();
     loadStats();

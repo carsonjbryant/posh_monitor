@@ -37,24 +37,34 @@ def bayesian_blocks(t):
     block_length = [t[-1] - e for e in edges]
 
     # arrays needed for the iteration
-    nn_vec = [1] * N
     best = [0.0] * N
     last = [0] * N
+    log = math.log
 
     #-----------------------------------------------------------------
     # Start with first data cell; add one cell at each iteration
     #-----------------------------------------------------------------
+    # NOTE: the reference implementation carries an all-ones count vector
+    # (nn_vec) and rebuilds the counts with slice sums on every iteration,
+    # which makes the whole DP O(N^3) — tens of seconds on ~3k listings.
+    # The weights here are constant 1, so the number of points in cells
+    # [i..K] is exactly K+1-i; using that closed form and fusing the
+    # per-K passes into a single loop brings it to O(N^2) (<1s at current
+    # data sizes). Arithmetic order is unchanged, so output is
+    # bit-identical to the slice-sum version.
     for K in range(N):
-        width = [max(block_length[i] - block_length[K + 1], 1e-10) for i in range(K + 1)]
-        count_vec = [sum(nn_vec[i:K + 1]) for i in range(K + 1)]
-        count_vec = [max(c, 1e-10) for c in count_vec]  # avoid log(0)
-
-        fit_vec = [c * (math.log(c) - math.log(w)) for c, w in zip(count_vec, width)]
-        for i in range(1, len(fit_vec)):
-            fit_vec[i] += best[i - 1]
-        fit_vec = [f - ncp_prior for f in fit_vec]
-
-        i_max = max(range(len(fit_vec)), key=lambda i: fit_vec[i])
+        bk1 = block_length[K + 1]
+        fit_vec = [0.0] * (K + 1)
+        for i in range(K + 1):
+            c = K + 1 - i                # points in cells [i..K] (all weights 1)
+            w = block_length[i] - bk1    # width of the candidate block
+            if w < 1e-10:
+                w = 1e-10
+            v = c * (log(c) - log(w))
+            if i:
+                v += best[i - 1]         # add cumulative best up to i-1
+            fit_vec[i] = v - ncp_prior
+        i_max = max(range(K + 1), key=fit_vec.__getitem__)
         last[K] = i_max
         best[K] = fit_vec[i_max]
 

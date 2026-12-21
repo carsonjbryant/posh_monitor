@@ -26,6 +26,11 @@ function toggleAnalytics() {
   }
 }
 
+// Re-render open charts after a theme toggle so colors match the new theme
+function onThemeChange() {
+  if (_analyticsOpen) loadAnalytics();
+}
+
 async function loadAnalytics() {
   console.time('loadAnalytics total');
   // Always fetch bayes=1 so adaptive bins are pre-cached — toggle never needs a re-fetch
@@ -91,7 +96,12 @@ function _baseOpts(c) {
     plugins: {
       legend: { display: false },
       tooltip: {
-        backgroundColor: c.ink,
+        // Fixed dark palette (matches #price-hist-tooltip). Don't use c.ink:
+        // it inverts to cream in dark mode, leaving the default white text
+        // illegible on the light background.
+        backgroundColor: '#1a1a2e',
+        titleColor: '#c8c8d0',
+        bodyColor: '#c8c8d0',
         titleFont: { family: "'DM Mono', monospace", size: 11 },
         bodyFont:  { family: "'DM Mono', monospace", size: 11 },
         padding: 8,

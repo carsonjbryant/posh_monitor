@@ -47,6 +47,8 @@ function toggleDarkMode() {
     document.documentElement.setAttribute("data-theme", "dark");
     localStorage.setItem("dark-mode", "true");
   }
+  // Re-render analytics charts if the panel is open so colors match the theme
+  if (typeof onThemeChange === "function") onThemeChange();
 }
 
 // ── Settings panel ─────────────────────────────────────────────────────────────

@@ -211,15 +211,25 @@ function openInFocus(id) {
 }
 
 // ══════════════════════════════════════════════════════════════════
-// Keyboard shortcuts (focus mode only, except Esc)
+// Keyboard shortcuts (focus mode only, except Esc and F)
 // ══════════════════════════════════════════════════════════════════
 document.addEventListener('keydown', e => {
+  // Ignore modified combos (Ctrl+S, Alt+Tab, Meta shortcuts, etc.) so
+  // browser/system shortcuts are never hijacked by single-key shortcuts
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+
   // Never intercept when user is typing in a text field
   const tag = document.activeElement.tagName;
   if (tag === 'INPUT' || tag === 'SELECT') return;
 
   // Esc from focus mode → back to grid
   if (e.key === 'Escape' && isFocusMode) {
+    toggleMode();
+    return;
+  }
+
+  // F toggles grid/focus mode from either direction (same as the Focus Mode button)
+  if ((e.key === 'f' || e.key === 'F') && tag !== 'TEXTAREA') {
     toggleMode();
     return;
   }

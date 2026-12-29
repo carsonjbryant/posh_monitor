@@ -14,6 +14,8 @@ import signal
 import sys
 from datetime import datetime, timezone
 
+from config import DATA_DIR
+
 import storage
 import scheduler as sched
 from scraper import fetch_search_html
@@ -28,7 +30,7 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler("data/monitor.log", encoding="utf-8"),
+        logging.FileHandler(DATA_DIR / "monitor.log", encoding="utf-8"),
     ],
 )
 log = logging.getLogger("main")

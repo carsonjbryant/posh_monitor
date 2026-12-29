@@ -29,12 +29,8 @@ from config import DB_PATH  # path is not user-configurable
 from settings import get_settings
 from storage import _download_image
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
 log = logging.getLogger("backfill")
+log.addHandler(logging.NullHandler())
 
 
 # ── Extraction helpers ─────────────────────────────────────────────────────────
@@ -295,6 +291,14 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
+    # Configure logging only when run directly: importing this module must
+    # never touch the root logger (main.py configures its own logging).
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
     parser = argparse.ArgumentParser(description="Backfill missing listing fields from detail pages")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing to DB")
     parser.add_argument("--limit",   type=int, default=None, help="Only process first N listings")

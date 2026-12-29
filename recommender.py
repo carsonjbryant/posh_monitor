@@ -557,7 +557,8 @@ def run_recommender(
     Args:
         force_profile:     Force rebuild the taste profile
         limit:             Max listings to score (None = all)
-        progress_cb:       Optional callable(current, total)
+        progress_cb:       Optional callable(phase, current, total) where phase
+                           is "profile" or "scoring"
         rescore_all:       Rescore all listings, not just unscored
         rescore_downvoted: Rescore only downvoted listings (dev option)
 
@@ -575,7 +576,18 @@ def run_recommender(
         root_logger.addHandler(logging.StreamHandler(sys.stdout))
         root_logger.setLevel(logging.INFO)
 
-    profile, build_error = build_taste_profile(force=force_profile, progress_cb=progress_cb)
+    # Wrap the caller's callback so it learns which phase is running —
+    # inferring the phase from counters alone mislabels both directions
+    # (finding 2.8).
+    def _phase_cb(phase):
+        def cb(current, total):
+            progress_cb(phase, current, total)
+        return cb
+
+    profile_cb = _phase_cb("profile") if progress_cb else None
+    scoring_cb = _phase_cb("scoring") if progress_cb else None
+
+    profile, build_error = build_taste_profile(force=force_profile, progress_cb=profile_cb)
     if not profile:
         return {
             "ok": False,
@@ -583,7 +595,7 @@ def run_recommender(
         }
 
     scored, skipped = score_listings(
-        profile, limit=limit, progress_cb=progress_cb,
+        profile, limit=limit, progress_cb=scoring_cb,
         rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
     )
 

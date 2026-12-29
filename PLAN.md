@@ -1,6 +1,6 @@
 # Review Findings & Fix Proposal
 
-> **Status:** Phase 1 (1.1–1.3), 6.1, 2.4, and 6.2 implemented 2026-12-29 on branch `review` (five fix commits; test suite grown 22 → 34). Phases 2–5: proposal only.
+> **Status:** Phase 1 (1.1–1.3), 2.1, 2.2, 6.1, 2.4, and 6.2 implemented 2026-12-29 on branch `review` (seven fix commits; test suite grown 22 → 39). Phase 2 remainder and Phases 3–5: proposal only — Phase 2 and Phase 3 claims were re-verified against current HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited; evidence per item).
 > **Baseline:** branch `review` cut from `main` @ `6b94d47` ("docs: add CHANGELOG.md with 1.0.0 and 1.1.0 entries").
 > **Review scope:** full stack (47 tracked files, ~3,700 LOC Python + ~2,600 LOC frontend + docs), 2026-12-29.
 > **Evidence key:** ✅ = runtime-proven against scratch DB copies / live processes · 👁 = code-read finding · 📚 = docs audit (claims re-verified against code).
@@ -48,7 +48,9 @@ The "graceful shutdown" that CLAUDE.md advertises exits dirty.
 
 ## Phase 2 — Correctness bugs with real-world impact
 
-### 2.1 `since` filter and "Today" stat compare mismatched timestamp formats ✅ — `routes/listings.py:52-55`, `routes/analytics.py:44-46`
+**Re-verification pass (2026-12-29):** items 2.1, 2.2, 2.3, 2.6 (SQL half), 2.7, and 2.8 were reproduced at runtime on scratch copies against current HEAD; repro scripts live in `.scratch/repro_*.py` (transient, gitignored — delete after review). 2.4 was already fixed earlier the same day (`b7f4553`); 2.5 remains code-read only (needs a browser harness).
+
+### 2.1 `since` filter and "Today" stat compare mismatched timestamp formats ✅ — `routes/listings.py:53-55`, `routes/analytics.py:42`
 
 **Problem:** `scraped_at` is stored as ISO-8601 with `T` and offset (`2026-04-19T22:40:28.400393+00:00`, verified in the live DB), but SQLite's `datetime('now','-1 day')` produces `2026-12-28 17:33:00` (space separator). Lexicographic comparison: at the boundary date `'T'` (0x54) sorts above any digit/space, so **every listing scraped on the cutoff date passes regardless of time**. Proven: a listing from 7.5h *before* the cutoff passes the "24 hours" filter. Affects `since=1d/7d` and `new_today`.
 
@@ -60,7 +62,11 @@ The "graceful shutdown" that CLAUDE.md advertises exits dirty.
 
 **Verify:** seed scratch DB with rows at `T10:00` and `T23:59` on the boundary date; `since=1d` at a known cutoff includes/excludes correctly.
 
-### 2.2 Long-held write transactions lock out the viewer 👁 — `storage.py:88-131`, `recommender.py:478-516`
+**Reproduced 2026-12-29:** scratch DB through the real endpoints — a row stamped `2026-12-28T00:00:01+00:00` (18.5h *before* the cutoff) is returned by `?since=1d` and counted in `new_today`; a `julianday()` comparison excludes it correctly and parses the `+00:00` offset without complaint (supports fix option 3).
+
+**Implemented 2026-12-29** via option 3 (`julianday()` on both sides): `routes/listings.py` + `routes/analytics.py`. No data migration needed — `julianday()` parses the existing stored timestamps directly (offset handling verified). Tests: `tests/test_datetime_filters.py` (3 tests).
+
+### 2.2 Long-held write transactions lock out the viewer ✅ — `storage.py:94-155`, `recommender.py:472-516`
 
 **Problem:**
 
@@ -73,9 +79,15 @@ No `busy_timeout` tuning anywhere; Python sqlite3's default 5s grace means viewe
 
 **Verify:** scratch DB + a fake slow image endpoint; issue a viewer-style `UPDATE listings SET reviewed=1` from a second connection mid-batch → no `database is locked`.
 
-### 2.3 `api_posh_save` blocks up to 30s; late-click race 👁 — `routes/posh.py:52-63`
+**Reproduced 2026-12-29:** real `save_listings()` with 4s fake downloads — a viewer-style `UPDATE` from a second connection fails with `database is locked` at t+10s (write txn held from the first INSERT ~t+4.4s until commit ~t+12.2s, across downloads). The `score_listings()` txn shape (UPDATE → long loop → commit at end) locks out a concurrent writer identically (fails at t+6.5s). Confirms the 5s default grace; no `busy_timeout` is set anywhere in the repo.
+
+**Implemented 2026-12-29:** `save_listings()` downloads images in a first pass *before* the write transaction opens (single short txn for all inserts); `score_listings()` commits after every listing — model calls never run inside an open transaction, and a crash mid-run no longer discards completed scoring. `busy_timeout` tuning deliberately deferred to 3.9 (helper consolidation) — it only masks the problem. Tests: `tests/test_write_lockout.py` (2 tests).
+
+### 2.3 `api_posh_save` blocks up to 30s; late-click race ✅ — `routes/posh.py:61-71`
 
 **Problem:** docstring says "the HTTP response returns immediately" but the handler blocks on `event.wait(timeout=30)`. On timeout it returns an error *while the daemon thread may still click the like button seconds later* — user is told it failed when it succeeded.
+
+**Reproduced 2026-12-29:** real handler with a 31s fake save — the response took 30.0s (not "immediate") and returned `ok=False` / "Timed out waiting for browser.", then the like succeeded 1.0s *after* the response. With real Playwright the gap can be larger.
 
 **Fix:** make the endpoint truly async (return a job id + let `/api/session_status`-style polling report the result), or at minimum fix the docstring and make the timeout path report "still trying" rather than a failure.
 
@@ -91,21 +103,26 @@ No `busy_timeout` tuning anywhere; Python sqlite3's default 5s grace means viewe
 
 **Fix:** fetch the single listing by id from `/api/listings` (or a new `/api/listing/<id>`) when it's not in the loaded page, or show a toast "listing not in current filter results".
 
-### 2.6 Filter-change race during pagination 👁 — `app.js:196-224`
+### 2.6 Filter-change race during pagination ✅ (SQL half reproduced) / 👁 (race half) — `app.js:196-231`
 
-**Problem:** `loadListings()` (reset) isn't guarded against an in-flight `loadMoreListings()`; no AbortController/sequence token — out-of-order responses can mix filtered sets. Additionally, OFFSET pagination with `ORDER BY scraped_at DESC` + a scrape landing mid-pagination shifts rows → duplicate cards (no dedup on `allListings.push`).
+**Problem:** `loadListings()` (reset) isn't guarded against an in-flight `loadMoreListings()`; no AbortController/sequence token — out-of-order responses can mix filtered sets. Additionally, OFFSET pagination with `ORDER BY scraped_at DESC` + a scrape landing mid-pagination shifts rows → duplicate cards (no dedup on `allListings.push`). **Reproduced 2026-12-29 (SQL half):** page 1 `[r5, r4]`; after a mid-pagination insert, page 2 is `[r4, r3]` — `r4` duplicated (double card; `app.js:216` pushes with no dedup) and later rows shifted out of the window. The race half stays code-read: no `AbortController` exists anywhere (grep-verified).
 
 **Fix:** sequence-token or AbortController per request generation; dedup by `listing_id` on append.
 
-### 2.7 `/api/recommend` `limit` is unvalidated 👁 — `routes/recommender.py:24`
+### 2.7 `/api/recommend` `limit` is unvalidated ✅ — `routes/recommender.py:23`
 
-**Problem:** a string/negative/huge `limit` flows straight into `LIMIT ?` → SQLite error or no-limit. The only POST endpoint without input validation.
+**Problem:** a string/negative `limit` flows straight into `LIMIT ?` — the only POST endpoint without input validation. **Reproduced 2026-12-29 at the SQL layer:** `"abc"` → `IntegrityError: datatype mismatch` (a 500 once the profile build succeeds); `-5` → every row returned (limit silently ignored); `10**18` → every row, which is harmless (limit larger than the row count). `None` errors at the SQL layer but is **unreachable**: the `if limit:` guard in `_listings_to_score` (`recommender.py:416`, item 3.13) means `None` simply omits the LIMIT clause. Reachable damage: string → 500, negative → unlimited.
 
 **Fix:** coerce + clamp (`int()`, `1..500`, reject non-numeric with 400) — mirror the validators in `routes/settings.py`.
 
-### 2.8 Progress messages mislabel the scoring phase ✅ (simulation) — `routes/recommender.py:31-41`
+### 2.8 Progress messages mislabel the scoring phase ✅ (route-level repro 2026-12-29 — worse than first described) — `routes/recommender.py:32-42`
 
-**Problem:** the phase heuristic (`current > _last_total`) means the first N scored listings (N = profile item count) display "Building taste profile: i/N…" while scoring is actually running.
+**Problem:** the phase heuristic (`current > _last_total`) fails in *both* directions. Reproduced with the real `api_recommend` route + `_progress` closure and a faked `run_recommender` feeding the real call sequence (profile loops verified against `recommender.py:275/295` — they start at `current=1`, with no `current=0` call):
+
+1. The first profile callback fires the *scoring* branch (`1 > 0` — `_last_total` starts absent), so the run opens with "Scoring listing 1 of 12…" while the profile is still being built.
+2. The first scoring callback overwrites `_last_total` with the scoring total (e.g. 300), so `current > _last_total` is never true again — the **entire scoring phase** displays "Building taste profile: i/300…", not just the first N listings as originally described here.
+
+Observed: "Scoring listing 1 of 12…" during profile build; "Building taste profile: 1/300…" through "…300/300…" during scoring. `_phase`/`_last_total` also leak into `/api/recommend/status` (5.7).
 
 **Fix:** pass an explicit `phase` string from the callback instead of inferring it from counters.
 
@@ -129,6 +146,8 @@ No `busy_timeout` tuning anywhere; Python sqlite3's default 5s grace means viewe
 | 3.12 | **Tests write to and unlink the real `data/settings.json`** — passes today only because the file doesn't exist; a user with overrides loses them on `pytest` (an interrupted run leaves it clobbered). Use `monkeypatch`/`tmp_path` | `tests/test_settings.py:33-46` |
 | 3.13 | `if limit:` instead of `if limit is not None:` — `--limit 0` silently means "all" | `backfill_images.py:171`, `recommender.py:423` |
 | 3.14 | Stale comments: `kde.js:3` ("viewer.py's HTML_TEMPLATE" — doesn't exist); `config.py:62` ("12 is a good balance" — value is 15); `viewer.py:97` ("~3s" — post-optimization ~1s, inside dead `_warm_bayes_cache`); `pyproject.toml:4` placeholder description | verified |
+
+**Re-audited 2026-12-29 against current HEAD (post-fix-commits):** all fourteen items still hold. Table line refs are as of baseline `6b94d47`; items touched by today's fix commits drifted — e.g. 3.2 `_listings_to_score` :418→:392, 3.9 helpers → storage.py:197 / recommender.py:92 / viewer_shared.py:16 / backfill_images.py:165, 3.11 launch :186→:195, 3.13 → backfill_images.py:187 / recommender.py:416, 3.14 viewer.py comment :97→:96. Re-locate by symbol when implementing.
 
 ---
 

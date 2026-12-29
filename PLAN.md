@@ -1,0 +1,178 @@
+# Review Findings & Fix Proposal
+
+> **Status:** proposal only — no code has been changed.
+> **Baseline:** branch `review` cut from `main` @ `6b94d47` ("docs: add CHANGELOG.md with 1.0.0 and 1.1.0 entries").
+> **Review scope:** full stack (47 tracked files, ~3,700 LOC Python + ~2,600 LOC frontend + docs), 2026-12-29.
+> **Evidence key:** ✅ = runtime-proven against scratch DB copies / live processes · 👁 = code-read finding · 📚 = docs audit (claims re-verified against code).
+> **Test baseline:** existing suite green (22/22, `tests/test_settings.py` + `tests/test_settings_routes.py`), 0.43s.
+
+---
+
+## Phase 1 — Critical & high-value small fixes
+
+These are small, low-risk, and each removes a user-visible failure.
+
+### 1.1 Recommender error path crashes with `UnboundLocalError` ✅ — `recommender.py`
+
+**Problem (double defect, one root cause — missing `global`):**
+
+- `run_recommender()` assigns `_last_build_error = None` at line 587, making the name *local* to that function. The read at line 586 (`error_msg = _last_build_error or ...`) therefore raises `UnboundLocalError` whenever `build_taste_profile` returns `{}`. Proven: the "no saved listings" / "Ollama down" path ends in a traceback instead of `{"ok": False, "error": ...}` — CLI shows a raw traceback, viewer shows `cannot access local variable '_last_build_error'...` instead of the real reason.
+- `build_taste_profile()` assigns `_last_build_error` four times (lines 241, 248, 330, 335) without `global` — those assignments are locals too, so the error messages never propagate to `run_recommender` even if the crash is fixed.
+
+**Fix:** declare `global _last_build_error` in both functions (or better: have `build_taste_profile` return `(profile, error)` and drop the module-level mutable entirely — cleaner, but the one-line `global` fix is acceptable).
+
+**Verify:** `python recommender.py` with zero saved listings → clean `{"ok": False, "error": "no saved listings found..."}`, no traceback. Viewer `/api/recommend` status shows the real error string.
+
+### 1.2 Fresh install: viewer 500s until the recommender happens to run ✅ — `viewer.py`
+
+**Problem:** `viewer.main()` calls `init_db()` + `_ensure_review_columns()` but never `_ensure_score_columns()` (only `recommender.run_recommender` adds `score`/`score_reason`). On a fresh DB, `/api/listings` and `/api/stats` reference `score` → `OperationalError: no such column: score` → both endpoints 500. Following the README quick start (main.py → viewer.py) yields a broken first load. Schema ownership is scattered across three modules with no single authority.
+
+**Fix:** call `_ensure_score_columns()` from `viewer.main()` (import from `recommender`). Optionally, longer-term, consolidate all `ALTER TABLE` migrations into one `storage.init_db()` pass.
+
+**Verify:** delete a scratch DB, run `init_db()` + viewer startup, `GET /api/listings` returns 200.
+
+### 1.3 Every Ctrl-C in `main.py` ends in a traceback + non-zero exit ✅ — `main.py`, `scheduler.py`
+
+**Problem (both paths proven):**
+
+- Scheduler running → signal handler calls `stop()` (shutdown #1); `sys.exit(0)` raises `SystemExit`, which `scheduler.start()`'s `except` loop catches and treats as another shutdown → shutdown #2 → `SchedulerNotRunningError`.
+- Ctrl-C during the immediate scrape or `--once` → `stop()` on a never-started scheduler → same exception, raised inside the signal handler.
+
+The "graceful shutdown" that CLAUDE.md advertises exits dirty.
+
+**Fix:** make `stop()` idempotent — guard with `if scheduler and scheduler.running: scheduler.shutdown(...)`, and don't re-shutdown after `SystemExit`.
+
+**Verify:** run `python main.py --schedule`, Ctrl-C → clean exit, no traceback, exit code 0. Same during `--once`.
+
+---
+
+## Phase 2 — Correctness bugs with real-world impact
+
+### 2.1 `since` filter and "Today" stat compare mismatched timestamp formats ✅ — `routes/listings.py:52-55`, `routes/analytics.py:44-46`
+
+**Problem:** `scraped_at` is stored as ISO-8601 with `T` and offset (`2026-04-19T22:40:28.400393+00:00`, verified in the live DB), but SQLite's `datetime('now','-1 day')` produces `2026-12-28 17:33:00` (space separator). Lexicographic comparison: at the boundary date `'T'` (0x54) sorts above any digit/space, so **every listing scraped on the cutoff date passes regardless of time**. Proven: a listing from 7.5h *before* the cutoff passes the "24 hours" filter. Affects `since=1d/7d` and `new_today`.
+
+**Fix options (pick one):**
+
+- Normalize the cutoff to ISO form: pass `datetime.now(timezone.utc).isoformat()` from Python instead of SQLite's `datetime('now', ...)` — smallest change, keeps string comparison but makes formats match lexicographically for same-offset values (caveat: `+00:00` suffix vs bare cutoff; compare on the first 19 chars, or strip the suffix from stored values).
+- Store `scraped_at` as `strftime('%Y-%m-%d %H:%M:%S')` UTC going forward + a one-time `UPDATE` migration for existing rows.
+- Compare with `julianday()` on both sides — most robust, slightly more per-row cost.
+
+**Verify:** seed scratch DB with rows at `T10:00` and `T23:59` on the boundary date; `since=1d` at a known cutoff includes/excludes correctly.
+
+### 2.2 Long-held write transactions lock out the viewer 👁 — `storage.py:88-131`, `recommender.py:478-516`
+
+**Problem:**
+
+- `save_listings()` holds one write transaction open across the whole batch, *including* per-listing image downloads (up to `IMAGE_TIMEOUT_S` = 10s each).
+- `score_listings()` holds one transaction open across the entire Ollama scoring loop (minutes for a few hundred listings).
+
+No `busy_timeout` tuning anywhere; Python sqlite3's default 5s grace means viewer writes (`/api/review`, downvote) fail with `database is locked` → 500s while a scrape/recommend run is in flight — the normal operating mode.
+
+**Fix:** commit in batches (e.g. every 25 rows) or restructure so network I/O (image downloads, Ollama calls) happens outside any open transaction; optionally raise `PRAGMA busy_timeout` on write-side connections as a second line of defense.
+
+**Verify:** scratch DB + a fake slow image endpoint; issue a viewer-style `UPDATE listings SET reviewed=1` from a second connection mid-batch → no `database is locked`.
+
+### 2.3 `api_posh_save` blocks up to 30s; late-click race 👁 — `routes/posh.py:52-63`
+
+**Problem:** docstring says "the HTTP response returns immediately" but the handler blocks on `event.wait(timeout=30)`. On timeout it returns an error *while the daemon thread may still click the like button seconds later* — user is told it failed when it succeeded.
+
+**Fix:** make the endpoint truly async (return a job id + let `/api/session_status`-style polling report the result), or at minimum fix the docstring and make the timeout path report "still trying" rather than a failure.
+
+### 2.4 cwd-relative file paths 👁 — `main.py:31`, `scraper.py:75,84,107`
+
+**Problem:** `logging.FileHandler("data/monitor.log")` and the debug screenshot/HTML paths are relative to cwd. Running `python main.py` from any other directory crashes at startup (no `data/` there) or scatters debug files. `config.py` already computes absolute paths — the `.ps1` launchers mask this by setting cwd.
+
+**Fix:** use `config.DATA_DIR` (absolute) for the log handler and debug artifacts.
+
+### 2.5 Deep links silently no-op for listings outside the first page 👁 — `app.js:63-73`, `focus.js:171-173`
+
+**Problem:** `/?listing=<id>&mode=focus` → `openInFocus` → `findIndex(...) === -1` → silent `return`, after the URL params were already stripped. A bookmarked/older listing never opens, with no feedback.
+
+**Fix:** fetch the single listing by id from `/api/listings` (or a new `/api/listing/<id>`) when it's not in the loaded page, or show a toast "listing not in current filter results".
+
+### 2.6 Filter-change race during pagination 👁 — `app.js:196-224`
+
+**Problem:** `loadListings()` (reset) isn't guarded against an in-flight `loadMoreListings()`; no AbortController/sequence token — out-of-order responses can mix filtered sets. Additionally, OFFSET pagination with `ORDER BY scraped_at DESC` + a scrape landing mid-pagination shifts rows → duplicate cards (no dedup on `allListings.push`).
+
+**Fix:** sequence-token or AbortController per request generation; dedup by `listing_id` on append.
+
+### 2.7 `/api/recommend` `limit` is unvalidated 👁 — `routes/recommender.py:24`
+
+**Problem:** a string/negative/huge `limit` flows straight into `LIMIT ?` → SQLite error or no-limit. The only POST endpoint without input validation.
+
+**Fix:** coerce + clamp (`int()`, `1..500`, reject non-numeric with 400) — mirror the validators in `routes/settings.py`.
+
+### 2.8 Progress messages mislabel the scoring phase ✅ (simulation) — `routes/recommender.py:31-41`
+
+**Problem:** the phase heuristic (`current > _last_total`) means the first N scored listings (N = profile item count) display "Building taste profile: i/N…" while scoring is actually running.
+
+**Fix:** pass an explicit `phase` string from the callback instead of inferring it from counters.
+
+---
+
+## Phase 3 — Consistency fixes (code ↔ code, code ↔ docs)
+
+| # | Item | Where |
+|---|------|-------|
+| 3.1 | `RECOMMEND_THRESHOLD` claimed configurable, but "recommended" count hardcodes `7` in SQL and bar colors hardcode `7` in JS (while the threshold *line* uses the setting) | `routes/analytics.py:164`, `static/js/analytics.js:190` vs `:207`; README:162 |
+| 3.2 | Docstring "scores every **unreviewed**, unscored listing" — code checks neither `reviewed` nor all-unscored; downvoted silently excluded | `recommender.py:8` vs `:418` |
+| 3.3 | Version: `pyproject.toml`/`uv.lock` say **0.1.0**; CHANGELOG + git tags say **1.1.0** (tags v1.0.0/v1.1.0 verified). Bump metadata to 1.1.0 (or 1.2.0 with these fixes) | `pyproject.toml:3` |
+| 3.4 | Dark mode documented as "toggle in settings" — it's a masthead button; settings panel has no such control | README:258-259, CLAUDE.md:212 vs `index.html:47` |
+| 3.5 | Bayes cache TTL reads `config.py` at import — ignores a `settings.json` override of `SCRAPE_INTERVAL_HOURS` | `routes/analytics.py:17-18` |
+| 3.6 | `save_listings` docstring "patches missing fields on existing ones" — only `image_url`/`local_image`/`description` are patched; title/price/post_url never re-patched (backfill's job) | `storage.py:70-73` vs `:113-121` |
+| 3.7 | `DELETE /api/settings` (user-facing "Reset to Defaults") missing from CLAUDE.md's route list | `routes/settings.py:155` |
+| 3.8 | `data/settings.json` omitted from both docs' data-directory enumerations | CLAUDE.md:159-166, README:394-403 |
+| 3.9 | Four different DB-connect helpers (storage/recommender/viewer_shared/backfill); viewer_shared's lacks the WAL pragma (harmless today — WAL persists in the file — but drift risk). Consolidate into one helper | `storage.py:170`, `recommender.py:85`, `viewer_shared.py:14`, `backfill_images.py:158` |
+| 3.10 | `posh.py` hardcodes its own UA string instead of `config.USER_AGENT` | `routes/posh.py:81-86` |
+| 3.11 | Backfill launches plain Chromium — no UA, no stealth — unlike `scraper.py`; more bot-block-prone; also hardcodes `headless=True` | `backfill_images.py:186` |
+| 3.12 | **Tests write to and unlink the real `data/settings.json`** — passes today only because the file doesn't exist; a user with overrides loses them on `pytest` (an interrupted run leaves it clobbered). Use `monkeypatch`/`tmp_path` | `tests/test_settings.py:33-46` |
+| 3.13 | `if limit:` instead of `if limit is not None:` — `--limit 0` silently means "all" | `backfill_images.py:171`, `recommender.py:423` |
+| 3.14 | Stale comments: `kde.js:3` ("viewer.py's HTML_TEMPLATE" — doesn't exist); `config.py:62` ("12 is a good balance" — value is 15); `viewer.py:97` ("~3s" — post-optimization ~1s, inside dead `_warm_bayes_cache`); `pyproject.toml:4` placeholder description | verified |
+
+---
+
+## Phase 4 — Security hardening (theoretical; data source is Poshmark scraping)
+
+Not exploitable today (listing ids are 24-char hex, verified in the `debug_html.html` fixture; URLs come from poshmark.com), but cheap to close:
+
+- **4.1** `image_url` interpolated unescaped into `<img src="${imgSrc}">` while `title`/`notes`/`size` *are* escaped — attribute-breakout vector if scrape data were ever hostile. Escape or scheme-validate. (`listings.js:47`)
+- **4.2** `esc()` (`app.js:321`) doesn't escape `'` — safe for the HTML-attribute contexts it's used in, but the inline `onclick="...('${id}')"` pattern would break on a quote in `listing_id`. Add `'` escaping or move to `addEventListener`/data attributes.
+- **4.3** `const RECOMMEND_THRESHOLD = {{ recommend_threshold }};` (`index.html`) — raw Jinja into inline JS; use `| tojson`. Exploit requires hand-editing `settings.json` (local access), and the API validator rejects non-numbers.
+- **4.4** `window.open(data.url)` / `linkEl.href = post_url` with no scheme allowlist — `post_url` can come from backfill's `og:url` extraction. Require `https://poshmark.com/` prefix.
+- **4.5** Chart.js loaded from public cdnjs — analytics silently breaks offline; minor supply-chain consideration. Vendor it locally if that matters.
+
+**Verified clean (no action):** SQL in `/api/listings` is properly parameterized; sort is whitelist-based (`listings.py:58-66`); `api_review` column whitelist is sound; no injection found in any route; `send_from_directory` guards `/images/`; WAL mode is on in the live DB.
+
+---
+
+## Phase 5 — Smells & leftovers (mechanical)
+
+- **5.1** Debug leftover: `console.log('[POSH] First listing raw data:', item)` on every grid render (`listings.js:33`).
+- **5.2** Dead loop `for (const curve of [])` + redundant `xCeil` computation (`analytics.js:397`).
+- **5.3** `mouseleave` listener added per `renderPriceHist` call but never removed in `_destroyChart` (only `mousemove` is) — leaks per re-render.
+- **5.4** `build_taste_profile`'s "docstring" sits after the first statement — dead string, not a docstring (`recommender.py:220-223`).
+- **5.5** `_unload_model` skipped on `run_recommender`'s early-return path (model stays loaded after a failed Ollama profile build) and on CLI `--profile-only`.
+- **5.6** Scores not clamped to 0-10 before the DB write (`recommender.py:497`) — an LLM returning `42` produces histogram buckets outside the 0-10 labels (`analytics.py:117-124`). Clamp to `[0, 10]` (or round + clamp) before writing.
+- **5.7** `_recommender_state` internal keys (`_last_total`, `_phase`) leak into `/api/recommend/status`; check-then-act race on the `running` flag (`routes/recommender.py:18-20`). Use a lock or a single atomic claim.
+- **5.8** Downvoted + interested can both be 1 (frontend toggles are independent) → the same listing lands in *both* LIKED and DOWNVOTED taste-profile sets — contradictory signal to the LLM. Decide precedence (e.g. downvote wins) in `build_taste_profile` or block the toggles in the UI.
+- **5.9** `unscored` stat counts downvoted listings, which normal runs never score — the Recommend badge overstates pending work. Exclude downvoted from the count.
+- **5.10** `scraper.py` writes `data/debug_html.html` unconditionally on every successful run — gate behind a debug flag or remove.
+- **5.11** Ruff leftovers: 7× unused imports (F401), 5× no-newline-at-EOF (W292), E701/E721/PIE790 — all mechanical. (`ruff` + `pytest` were installed into `.venv` for this review; they're self-ignored via `.venv/.gitignore`.)
+
+---
+
+## Suggested execution order
+
+1. **Phase 1** (three small fixes: 1.1, 1.2, 1.3) — each removes a user-visible failure; ~1-2h total.
+2. **Phase 2.1 + 2.2** (timestamp comparison, transaction batching) — moderate effort, real-world impact; add regression tests with seeded scratch DBs.
+3. **Phase 2 remainder + Phase 3** — one cleanup pass; 3.12 (test hygiene) should go first within Phase 3 so later test runs are safe.
+4. **Phase 4 + 5** — hardening and mechanical cleanup; can be split into separate commits.
+5. After each phase: re-run `pytest` (22 baseline tests must stay green) and spot-check the viewer manually.
+
+## What this review deliberately did NOT change
+
+- No code, config, or test files were modified.
+- The live DB (`data/listings.db`) was only read; all proofs ran against copies in `.scratch/` (now cleaned).
+- `data/debug_html.html` (untracked, gitignored) was used read-only as a parser fixture: 144/144 tiles parsed, all fields present; 40/144 tiles have no image — exactly what backfill exists for, working as designed.
+- `ruff`/`pytest` were installed into the venv for checking only.

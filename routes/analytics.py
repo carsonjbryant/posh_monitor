@@ -39,7 +39,11 @@ def api_stats():
     with _connect() as conn:
         total     = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
         new_today = conn.execute(
-            "SELECT COUNT(*) FROM listings WHERE scraped_at >= datetime('now','-1 day')"
+            # julianday() on both sides — scraped_at is ISO-8601 with 'T'+offset;
+            # plain string comparison against datetime() miscounts boundary-day
+            # rows (finding 2.1, same fix as the 'since' filter in listings.py).
+            "SELECT COUNT(*) FROM listings "
+            "WHERE julianday(scraped_at) >= julianday('now','-1 day')"
         ).fetchone()[0]
         unreviewed = conn.execute(
             "SELECT COUNT(*) FROM listings WHERE reviewed = 0"

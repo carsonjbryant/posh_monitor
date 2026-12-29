@@ -18,10 +18,8 @@ from pathlib import Path
 from flask import Flask, request, render_template, send_from_directory
 
 from config import DB_PATH, IMAGE_DIR, DATA_DIR
-from recommender import _ensure_score_columns
 from settings import get_settings
 from storage import init_db
-from viewer_shared import _ensure_review_columns
 
 KDE_JS_PATH = DATA_DIR.parent / "kde.js"
 
@@ -105,12 +103,14 @@ def _warm_bayes_cache():
 def _ensure_schema() -> None:
     """Create/upgrade the DB schema so every viewer endpoint can query it.
 
+    storage.init_db() is the single migration authority (PLAN.md 6.2): it
+    creates the base tables and adds every optional column — review,
+    score, and backfill — in one place.
+
     Extracted as its own function so tests can exercise the exact startup
     sequence that main() runs.
     """
-    init_db()                  # base schema + backfill_attempts column
-    _ensure_review_columns()   # viewer-specific columns (reviewed, interested, …)
-    _ensure_score_columns()    # recommender columns (score, score_reason)
+    init_db()
 
 
 def main():

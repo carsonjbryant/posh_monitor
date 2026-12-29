@@ -17,25 +17,21 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import recommender
 import storage
-import viewer_shared
 
 
 @pytest.fixture()
 def scratch_env(tmp_path, monkeypatch):
     """Empty temporary DB + profile cache, isolated from the real data dir.
 
-    Schema mirrors what main.py + viewer.py produce (base tables + review
-    columns + score columns). NOTE: the recommender CLI run standalone does
-    not itself guarantee the review columns — tracked as a follow-up finding.
+    storage.init_db() is the single migration authority (PLAN.md 6.2): one
+    call now guarantees the full schema — base tables plus every optional
+    review, score, and backfill column.
     """
     db_path = tmp_path / "listings.db"
     monkeypatch.setattr(storage, "DB_PATH", db_path)
     monkeypatch.setattr(recommender, "DB_PATH", db_path)
-    monkeypatch.setattr(viewer_shared, "DB_PATH", db_path)
     monkeypatch.setattr(recommender, "PROFILE_FILE", tmp_path / "taste_profile.json")
     storage.init_db()
-    viewer_shared._ensure_review_columns()
-    recommender._ensure_score_columns()
     return db_path
 
 

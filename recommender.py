@@ -36,6 +36,7 @@ from PIL import Image
 
 from config import DB_PATH, DATA_DIR, IMAGE_DIR  # paths are not user-configurable
 from settings import get_settings
+from storage import init_db
 
 log = logging.getLogger(__name__)
 log.addHandler(logging.NullHandler())
@@ -93,19 +94,6 @@ def _connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
-
-
-def _ensure_score_columns() -> None:
-    """Add score columns to listings table if they don't already exist."""
-    with _connect() as conn:
-        existing = {
-            row[1]
-            for row in conn.execute("PRAGMA table_info(listings)").fetchall()
-        }
-        if "score" not in existing:
-            conn.execute("ALTER TABLE listings ADD COLUMN score REAL DEFAULT NULL")
-        if "score_reason" not in existing:
-            conn.execute("ALTER TABLE listings ADD COLUMN score_reason TEXT DEFAULT NULL")
 
 
 # ── Image helpers ──────────────────────────────────────────────────────────────
@@ -572,7 +560,6 @@ def run_recommender(
     Returns:
         Summary dict suitable for returning as a JSON API response.
     """
-    _ensure_score_columns()
     cfg = get_settings()
 
     # Install a StreamHandler on the root logger if no handlers exist yet
@@ -610,8 +597,7 @@ def run_recommender(
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
-if __name__ == "__main__":
-
+def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
@@ -648,8 +634,10 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    # Single migration authority: guarantee the full schema before any query.
+    init_db()
+
     if args.profile_only:
-        _ensure_score_columns()
         profile, error = build_taste_profile(force=args.force_profile)
         if profile:
             print("\nTaste profile:\n")
@@ -670,3 +658,7 @@ if __name__ == "__main__":
             print(json.dumps(result["profile"], indent=2, ensure_ascii=False))
         else:
             print(f"\n✗ {result['error']}")
+
+
+if __name__ == "__main__":
+    main()

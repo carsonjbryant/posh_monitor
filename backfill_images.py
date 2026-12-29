@@ -27,7 +27,7 @@ from playwright.async_api import async_playwright
 
 from config import DB_PATH  # path is not user-configurable
 from settings import get_settings
-from storage import _download_image
+from storage import _download_image, init_db
 
 log = logging.getLogger("backfill")
 log.addHandler(logging.NullHandler())
@@ -303,5 +303,8 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing to DB")
     parser.add_argument("--limit",   type=int, default=None, help="Only process first N listings")
     args = parser.parse_args()
+
+    # Single migration authority: guarantee the full schema before querying.
+    init_db()
 
     asyncio.run(backfill(dry_run=args.dry_run, limit=args.limit))

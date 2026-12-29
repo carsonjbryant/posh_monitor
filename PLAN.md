@@ -1,6 +1,6 @@
 # Review Findings & Fix Proposal
 
-> **Status:** Phase 1 implemented 2026-12-29 (three fix commits on branch `review`; test suite grown 22 → 31). Phases 2–6: proposal only.
+> **Status:** Phase 1 (1.1–1.3), 6.1, 2.4, and 6.2 implemented 2026-12-29 on branch `review` (five fix commits; test suite grown 22 → 34). Phases 2–5: proposal only.
 > **Baseline:** branch `review` cut from `main` @ `6b94d47` ("docs: add CHANGELOG.md with 1.0.0 and 1.1.0 entries").
 > **Review scope:** full stack (47 tracked files, ~3,700 LOC Python + ~2,600 LOC frontend + docs), 2026-12-29.
 > **Evidence key:** ✅ = runtime-proven against scratch DB copies / live processes · 👁 = code-read finding · 📚 = docs audit (claims re-verified against code).
@@ -164,7 +164,7 @@ Not exploitable today (listing ids are 24-char hex, verified in the `debug_html.
 
 ## Phase 6 — Addendum: findings from Phase 1 implementation (appended 2026-12-29)
 
-Discovered while implementing and verifying Phase 1 (the 1.1 regression-test fixture and the Ctrl-C end-to-end attempts each surfaced one). Not part of the original review snapshot. Note: Phase 1 was implemented on 2026-12-29 (three fix commits), and the test suite has grown from the 22 baseline tests to 31 (9 regression tests added alongside the fixes).
+Discovered while implementing and verifying Phase 1 (the 1.1 regression-test fixture and the Ctrl-C end-to-end attempts each surfaced one). Not part of the original review snapshot. Note: Phase 1 was implemented on 2026-12-29 (three fix commits); both addendum items were implemented the same day — 6.1 alongside 2.4 (commit `b7f4553`) and 6.2 in the `fix(db)` commit — and the test suite has grown from the 22 baseline tests to 34 (12 regression tests added alongside the fixes).
 
 ### 6.1 Module-level `basicConfig()` in `backfill_images.py` kills `main.py`'s file logging ✅ — `backfill_images.py:32-37`
 
@@ -184,6 +184,8 @@ Discovered while implementing and verifying Phase 1 (the 1.1 regression-test fix
 
 **Verify:** run `python main.py --schedule` briefly → `data/monitor.log` gets a current-dated timestamped line; `python backfill_images.py --dry-run` still logs correctly from its own CLI.
 
+**Implemented 2026-12-29** with 2.4 (commit `b7f4553`): `basicConfig` moved under `__main__` + `NullHandler` added; `main.py`/`scraper.py` paths made absolute; tests in `tests/test_logging.py`. `data/monitor.log` got its first lines since 2026-04-26.
+
 ### 6.2 Standalone recommender crashes on a viewer-less DB ✅ — `recommender.py` CLI, `storage.py`
 
 **Problem:** `storage.init_db()`'s base schema creates `listings` without the review columns (`reviewed`, `interested`, `notes`, `downvoted` — added only by `viewer_shared._ensure_review_columns()`) or the score columns (`score`, `score_reason` — added only by `recommender._ensure_score_columns()`). The recommender CLI never calls any ensure function: `python recommender.py --profile-only` (documented in CLAUDE.md → Development Commands) hits `_saved_listings_for_profile` → `OperationalError: no such column: notes` on any DB where `viewer.py` has never run.
@@ -198,6 +200,8 @@ Discovered while implementing and verifying Phase 1 (the 1.1 regression-test fix
 - **(b) Consolidate** (the "single authority" option already floated in 1.2): move every column guarantee into `storage.init_db()`, then every entry point — scraper, viewer, recommender CLI, backfill — just calls `init_db()` once.
 
 **Verify:** fresh scratch DB → `python recommender.py --profile-only` → clean error path (e.g. "no saved listings found"), not `OperationalError`.
+
+**Implemented 2026-12-29** via option (b) (the `fix(db)` commit): `storage.init_db()` is now the single migration authority (one PRAGMA-checked pass adds all optional columns); the separate ensure helpers were deleted; the recommender CLI (`main()` refactor) and the backfill CLI (same hole, found here) both call `init_db()`. Tests: `tests/test_recommender_cli.py` + simplified error-path fixture.
 
 ---
 

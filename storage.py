@@ -50,25 +50,46 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
 # ── Public API ─────────────────────────────────────────────────────────────────
 
 def init_db() -> None:
-    """Create tables if they don't already exist."""
+    """Create tables and guarantee the full listings schema.
+
+    Single migration authority: every entry point (main.py, viewer.py, the
+    recommender CLI, the backfill CLI) must call this before querying or
+    writing listings — no other module should guarantee schema itself.
+    """
     with _connect() as conn:
         conn.execute(_CREATE_LISTINGS_SQL)
         conn.execute(_CREATE_RUNS_SQL)
-    _ensure_backfill_columns()
+    _ensure_listings_columns()
     log.info("Database ready at %s", DB_PATH)
 
 
-def _ensure_backfill_columns() -> None:
-    """Add backfill columns to listings table if they don't already exist."""
+def _ensure_listings_columns() -> None:
+    """Add optional columns to the listings table if they don't already exist.
+
+    Covers every column beyond the base CREATE statement: the review
+    columns (viewer), the score columns (recommender), and
+    backfill_attempts.
+    """
+    optional_columns = {
+        "backfill_attempts": "INTEGER DEFAULT 0",
+        "reviewed":          "INTEGER DEFAULT 0",
+        "interested":        "INTEGER DEFAULT 0",
+        "notes":             "TEXT DEFAULT ''",
+        "downvoted":         "INTEGER DEFAULT 0",
+        "description":       "TEXT DEFAULT NULL",
+        "score":             "REAL DEFAULT NULL",
+        "score_reason":      "TEXT DEFAULT NULL",
+    }
     with _connect() as conn:
         existing = {
             row[1]
             for row in conn.execute("PRAGMA table_info(listings)").fetchall()
         }
-        if "backfill_attempts" not in existing:
-            conn.execute(
-                "ALTER TABLE listings ADD COLUMN backfill_attempts INTEGER DEFAULT 0"
-            )
+        for name, definition in optional_columns.items():
+            if name not in existing:
+                conn.execute(
+                    f"ALTER TABLE listings ADD COLUMN {name} {definition}"
+                )
 
 
 def save_listings(listings: list[dict]) -> tuple[int, int]:

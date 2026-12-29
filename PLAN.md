@@ -1,6 +1,6 @@
 # Review Findings & Fix Proposal
 
-> **Status:** Phase 1 (1.1–1.3), 2.1, 2.2, 6.1, 2.4, and 6.2 implemented 2026-12-29 on branch `review` (seven fix commits; test suite grown 22 → 39). Phase 2 remainder and Phases 3–5: proposal only — Phase 2 and Phase 3 claims were re-verified against current HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited; evidence per item).
+> **Status:** Phase 1 (1.1–1.3), all of Phase 2, and Phase 6 (6.1, 6.2) implemented 2026-12-29 on branch `review` (ten fix commits; test suite grown 22 → 52). Phases 3–5: proposal only — Phase 2 and Phase 3 claims were re-verified against current HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited; evidence per item).
 > **Baseline:** branch `review` cut from `main` @ `6b94d47` ("docs: add CHANGELOG.md with 1.0.0 and 1.1.0 entries").
 > **Review scope:** full stack (47 tracked files, ~3,700 LOC Python + ~2,600 LOC frontend + docs), 2026-12-29.
 > **Evidence key:** ✅ = runtime-proven against scratch DB copies / live processes · 👁 = code-read finding · 📚 = docs audit (claims re-verified against code).
@@ -91,6 +91,8 @@ No `busy_timeout` tuning anywhere; Python sqlite3's default 5s grace means viewe
 
 **Fix:** make the endpoint truly async (return a job id + let `/api/session_status`-style polling report the result), or at minimum fix the docstring and make the timeout path report "still trying" rather than a failure.
 
+**Implemented 2026-12-29** (honest-timeout option — the job-queue redesign was judged more machinery than a single-user local app needs): wait limit extracted to `POSH_SAVE_TIMEOUT_S`; an expired wait now returns `status: "timeout"` with a "may still complete" message instead of claiming failure; docstring corrected; the viewer shows a neutral warning toast for the new status (frontend commit). Tests: `tests/test_posh_save_timeout.py` (2 tests).
+
 ### 2.4 cwd-relative file paths 👁 — `main.py:31`, `scraper.py:75,84,107`
 
 **Problem:** `logging.FileHandler("data/monitor.log")` and the debug screenshot/HTML paths are relative to cwd. Running `python main.py` from any other directory crashes at startup (no `data/` there) or scatters debug files. `config.py` already computes absolute paths — the `.ps1` launchers mask this by setting cwd.
@@ -103,15 +105,21 @@ No `busy_timeout` tuning anywhere; Python sqlite3's default 5s grace means viewe
 
 **Fix:** fetch the single listing by id from `/api/listings` (or a new `/api/listing/<id>`) when it's not in the loaded page, or show a toast "listing not in current filter results".
 
+**Implemented 2026-12-29** (toast option — fetch-by-id would need a new endpoint or an `id` filter param; noted as a possible future improvement): `openInFocus` shows a warning toast when the listing isn't in the loaded results instead of silently returning. Frontend-only; verified by review + `node --check` (the repo has no JS test setup).
+
 ### 2.6 Filter-change race during pagination ✅ (SQL half reproduced) / 👁 (race half) — `app.js:196-231`
 
 **Problem:** `loadListings()` (reset) isn't guarded against an in-flight `loadMoreListings()`; no AbortController/sequence token — out-of-order responses can mix filtered sets. Additionally, OFFSET pagination with `ORDER BY scraped_at DESC` + a scrape landing mid-pagination shifts rows → duplicate cards (no dedup on `allListings.push`). **Reproduced 2026-12-29 (SQL half):** page 1 `[r5, r4]`; after a mid-pagination insert, page 2 is `[r4, r3]` — `r4` duplicated (double card; `app.js:216` pushes with no dedup) and later rows shifted out of the window. The race half stays code-read: no `AbortController` exists anywhere (grep-verified).
 
 **Fix:** sequence-token or AbortController per request generation; dedup by `listing_id` on append.
 
+**Implemented 2026-12-29** (sequence-token variant): request-generation counter drops stale responses; `loadMoreListings` skips its bookkeeping when its page was stale; appends dedup by `listing_id` (offset still counts every row the server returned). **Known limitation:** dedup prevents double cards, but a row that shifts out of the OFFSET window can still be missed until the next full reload — inherent to OFFSET pagination under concurrent writes; keyset pagination would fix both (bigger change, not done). No automated tests (frontend; `node --check` + review).
+
 ### 2.7 `/api/recommend` `limit` is unvalidated ✅ — `routes/recommender.py:23`
 
 **Problem:** a string/negative `limit` flows straight into `LIMIT ?` — the only POST endpoint without input validation. **Reproduced 2026-12-29 at the SQL layer:** `"abc"` → `IntegrityError: datatype mismatch` (a 500 once the profile build succeeds); `-5` → every row returned (limit silently ignored); `10**18` → every row, which is harmless (limit larger than the row count). `None` errors at the SQL layer but is **unreachable**: the `if limit:` guard in `_listings_to_score` (`recommender.py:416`, item 3.13) means `None` simply omits the LIMIT clause. Reachable damage: string → 500, negative → unlimited.
+
+**Implemented 2026-12-29**: the route coerces to `int()` (400 response for non-numerics) and clamps to `1..MAX_SCORE_LIMIT` (500). Tests: `tests/test_recommend_route.py` (9 limit tests, faked `run_recommender` — no Ollama, no DB).
 
 **Fix:** coerce + clamp (`int()`, `1..500`, reject non-numeric with 400) — mirror the validators in `routes/settings.py`.
 
@@ -125,6 +133,8 @@ No `busy_timeout` tuning anywhere; Python sqlite3's default 5s grace means viewe
 Observed: "Scoring listing 1 of 12…" during profile build; "Building taste profile: 1/300…" through "…300/300…" during scoring. `_phase`/`_last_total` also leak into `/api/recommend/status` (5.7).
 
 **Fix:** pass an explicit `phase` string from the callback instead of inferring it from counters.
+
+**Implemented 2026-12-29**: `run_recommender` wraps the caller's callback with an explicit phase ("profile"/"scoring"); the route's `_progress(phase, current, total)` uses the phase instead of guessing; the internal `_phase`/`_last_total` keys are gone, so they no longer leak into `/api/recommend/status` (partial 5.7 — the check-then-act race remains for 5.7). Note: the real profile loop starts at `current=0` (`recommender.py:250`), so the in-the-wild mislabel pattern differs slightly from the repro script's scripted sequence — defect and fix are the same. Tests: `tests/test_recommend_route.py` (1 message test + the pre-existing 409 guard test).
 
 ---
 

@@ -61,7 +61,6 @@ def _unload_model(cfg: dict) -> None:
 
 
 PROFILE_FILE = DATA_DIR / "taste_profile.json"
-_last_build_error: str | None = None
 
 # ── DB helpers ─────────────────────────────────────────────────────────────────
 
@@ -227,27 +226,31 @@ def _profile_is_stale() -> bool:
         return True
 
 
-def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
-    cfg = get_settings()
+def build_taste_profile(force: bool = False, progress_cb=None) -> tuple[dict, str | None]:
     """
     Build (or load from cache) the user's taste profile.
-    Returns the profile dict.
+
+    Returns:
+        (profile, error) — on success, error is None; on failure, profile
+        is {} and error explains why.
     """
+    cfg = get_settings()
+
     if not force and not _profile_is_stale():
         log.info("Taste profile is current — loading from cache")
         cached = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
         profile = cached.get("profile", {})
         if not profile:
-            _last_build_error = "cached profile is empty or missing 'profile' key"
-        return profile
+            return {}, "cached profile is empty or missing 'profile' key"
+        return profile, None
 
     saved     = _saved_listings_for_profile()
     downvoted = _downvoted_listings_for_profile()
 
     if not saved:
-        _last_build_error = "no saved listings found — save at least one listing first"
-        log.warning(_last_build_error)
-        return {}
+        error = "no saved listings found — save at least one listing first"
+        log.warning(error)
+        return {}, error
 
     log.info(
         "Building taste profile from %d saved + %d downvoted listings …",
@@ -327,14 +330,14 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         profile = json.loads(raw)
 
     except json.JSONDecodeError as exc:
-        _last_build_error = f"LLM returned invalid JSON: {exc}"
-        log.error(_last_build_error)
+        error = f"LLM returned invalid JSON: {exc}"
+        log.error(error)
         log.debug("Raw response: %s", raw)
-        return {}
+        return {}, error
     except Exception as exc:
-        _last_build_error = f"Ollama call failed: {exc}"
-        log.error(_last_build_error)
-        return {}
+        error = f"Ollama call failed: {exc}"
+        log.error(error)
+        return {}, error
 
     # Cache to disk with metadata
     cache_obj = {
@@ -352,7 +355,7 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         json.dumps(cache_obj, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     log.info("Taste profile saved to %s", PROFILE_FILE)
-    return profile
+    return profile, None
 
 
 # ── Phase 2: Listing scoring ───────────────────────────────────────────────────
@@ -581,13 +584,11 @@ def run_recommender(
         root_logger.addHandler(logging.StreamHandler(sys.stdout))
         root_logger.setLevel(logging.INFO)
 
-    profile = build_taste_profile(force=force_profile, progress_cb=progress_cb)
+    profile, build_error = build_taste_profile(force=force_profile, progress_cb=progress_cb)
     if not profile:
-        error_msg = _last_build_error or "Could not build taste profile — do you have saved listings?"
-        _last_build_error = None
         return {
             "ok": False,
-            "error": error_msg,
+            "error": build_error or "Could not build taste profile — do you have saved listings?",
         }
 
     scored, skipped = score_listings(
@@ -649,12 +650,12 @@ if __name__ == "__main__":
 
     if args.profile_only:
         _ensure_score_columns()
-        profile = build_taste_profile(force=args.force_profile)
+        profile, error = build_taste_profile(force=args.force_profile)
         if profile:
             print("\nTaste profile:\n")
             print(json.dumps(profile, indent=2, ensure_ascii=False))
         else:
-            print("Failed to build profile.")
+            print(f"Failed to build profile: {error or 'unknown reason'}")
     else:
         result = run_recommender(
             force_profile=args.force_profile,

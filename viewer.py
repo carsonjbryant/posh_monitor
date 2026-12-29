@@ -18,6 +18,7 @@ from pathlib import Path
 from flask import Flask, request, render_template, send_from_directory
 
 from config import DB_PATH, IMAGE_DIR, DATA_DIR
+from recommender import _ensure_score_columns
 from settings import get_settings
 from storage import init_db
 from viewer_shared import _ensure_review_columns
@@ -101,9 +102,19 @@ def _warm_bayes_cache():
     pass
 
 
+def _ensure_schema() -> None:
+    """Create/upgrade the DB schema so every viewer endpoint can query it.
+
+    Extracted as its own function so tests can exercise the exact startup
+    sequence that main() runs.
+    """
+    init_db()                  # base schema + backfill_attempts column
+    _ensure_review_columns()   # viewer-specific columns (reviewed, interested, …)
+    _ensure_score_columns()    # recommender columns (score, score_reason)
+
+
 def main():
-    init_db()          # ensures base schema + backfill_attempts column
-    _ensure_review_columns()  # viewer-specific columns (reviewed, interested, …)
+    _ensure_schema()
     # Note: _warm_bayes_cache() is now a no-op (lazy computation on first request)
 
     parser = argparse.ArgumentParser(description="Poshmark Monitor — Viewer")

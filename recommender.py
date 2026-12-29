@@ -518,11 +518,15 @@ def score_listings(
                 skipped += 1
                 continue
 
-            # Write score to DB (single connection, no per-iteration open/close)
+            # Write score to DB. Commit after every listing: one transaction
+            # held across the whole Ollama loop locked out viewer writes for
+            # minutes (finding 2.2), and a crash mid-run used to discard all
+            # scoring work done so far.
             conn.execute(
                 "UPDATE listings SET score = ?, score_reason = ? WHERE listing_id = ?",
                 (score, reason, item["listing_id"]),
             )
+            conn.commit()
 
             log.info(
                 "  [%d/%d] %s → %.0f/10  %s",

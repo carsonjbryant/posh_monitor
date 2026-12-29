@@ -106,8 +106,9 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
         log.info("No listings to save")
         return 0, 0
 
+    # Batch existence check — one query instead of N (read-only; opens no
+    # write transaction).
     with _connect() as conn:
-        # Batch existence check — one query instead of N
         all_ids = [item["listing_id"] for item in listings]
         existing_ids = {
             row[0] for row in conn.execute(
@@ -117,16 +118,23 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
             ).fetchall()
         }
 
+    # Image downloads run BEFORE the write transaction opens. Downloading
+    # inside the transaction (up to IMAGE_TIMEOUT_S per image) held a write
+    # lock across the whole batch, locking out viewer writes with
+    # "database is locked" (finding 2.2).
+    local_images: dict[str, str | None] = {}
+    if cfg["DOWNLOAD_IMAGES"]:
+        for item in listings:
+            if item["listing_id"] not in existing_ids and item.get("image_url"):
+                local_images[item["listing_id"]] = _download_image(
+                    item["listing_id"], item["image_url"]
+                )
+
+    # Single short write transaction — no network I/O inside.
+    with _connect() as conn:
         new_count = 0
         for item in listings:
-            listing_id = item["listing_id"]
-            is_new = listing_id not in existing_ids
-
-            # Download image only for truly new listings
-            local_image = None
-            if cfg["DOWNLOAD_IMAGES"] and item.get("image_url") and is_new:
-                local_image = _download_image(listing_id, item["image_url"])
-
+            is_new = item["listing_id"] not in existing_ids
             conn.execute(
                 """
                 INSERT INTO listings
@@ -150,7 +158,7 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
                                     AND (listings.description IS NULL OR listings.description = '')
                                     THEN excluded.description ELSE listings.description END
                 """,
-                {**item, "local_image": local_image},
+                {**item, "local_image": local_images.get(item["listing_id"])},
             )
             if is_new:
                 new_count += 1

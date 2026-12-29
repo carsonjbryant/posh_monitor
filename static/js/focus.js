@@ -194,7 +194,12 @@ function toggleMode(startIndex = 0) {
 function openInFocus(id) {
   // Find the listing's index in the current filtered set
   const idx = allListings.findIndex(l => l.listing_id === id);
-  if (idx === -1) return;
+  if (idx === -1) {
+    // Deep links can point at listings outside the loaded/filtered pages —
+    // say so instead of silently doing nothing (finding 2.5).
+    toast('Listing not in the current results — it may be on a later page or filtered out', 'warn', 6000);
+    return;
+  }
   // If already in focus mode just jump to it, otherwise switch modes
   if (isFocusMode) {
     focusIndex = idx;

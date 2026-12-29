@@ -3,6 +3,7 @@
 // ══════════════════════════════════════════════════════════════════
 const noteTimers = {};
 let allListings  = [];
+let _listingsGen = 0;   // request generation — stale responses are dropped (finding 2.6)
 let focusIndex   = 0;
 let isFocusMode  = false;
 
@@ -137,6 +138,9 @@ async function poshSave(listing_id, saving) {
         dot.classList.add('session-dot--bad');
         dot.classList.remove('session-dot--ok');
         break;
+      case 'timeout':
+        toast('⏳ Save is taking longer than expected — it may still complete', 'warn', 8000);
+        break;
       default:
         toast(`⚠ Poshmark save failed: ${data.message}`, 'error', 8000);
     }
@@ -197,6 +201,7 @@ function _updateRecommendBtn() {
 // Load listings (shared by both modes)
 // ══════════════════════════════════════════════════════════════════
 async function loadListings(reset = true) {
+  const gen = ++_listingsGen;
   if (reset) {
     _paginationOffset = 0;
     _paginationTotal  = 0;
@@ -210,10 +215,15 @@ async function loadListings(reset = true) {
 
   const r    = await fetch('/api/listings?' + params);
   const data = await r.json();
+  if (gen !== _listingsGen) return false;  // superseded by a newer request — drop this page
   console.log(`[perf] /api/listings: ${(performance.now() - t0).toFixed(0)}ms (${data.listings.length} listings, offset ${_paginationOffset})`);
 
   _paginationTotal = data.total;
-  allListings.push(...data.listings);
+  // Dedup on append: a scrape landing mid-pagination shifts OFFSET pages,
+  // so the same listing can appear on two pages (finding 2.6). The offset
+  // still counts every row the server returned.
+  const seen = new Set(allListings.map(l => l.listing_id));
+  allListings.push(...data.listings.filter(l => !seen.has(l.listing_id)));
   _paginationOffset += data.listings.length;
 
   document.getElementById('results-label').innerHTML =
@@ -226,13 +236,15 @@ async function loadListings(reset = true) {
   } else {
     renderGrid();
   }
+  return true;
 }
 
 async function loadMoreListings() {
   if (_paginationLoading || _paginationOffset >= _paginationTotal) return;
   _paginationLoading = true;
-  await loadListings(false);  // append, don't reset
+  const applied = await loadListings(false);  // append, don't reset
   _paginationLoading = false;
+  if (!applied) return;  // response was stale — leave state to the newer request
   // Guard against empty response — cap total to prevent re-fetch loop
   if (_paginationOffset >= _paginationTotal || allListings.length >= _paginationTotal) {
     _paginationTotal = allListings.length;

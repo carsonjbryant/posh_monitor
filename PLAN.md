@@ -1,6 +1,6 @@
 # Review Findings & Fix Proposal
 
-> **Status:** proposal only — no code has been changed.
+> **Status:** Phase 1 implemented 2026-12-29 (three fix commits on branch `review`; test suite grown 22 → 31). Phases 2–6: proposal only.
 > **Baseline:** branch `review` cut from `main` @ `6b94d47` ("docs: add CHANGELOG.md with 1.0.0 and 1.1.0 entries").
 > **Review scope:** full stack (47 tracked files, ~3,700 LOC Python + ~2,600 LOC frontend + docs), 2026-12-29.
 > **Evidence key:** ✅ = runtime-proven against scratch DB copies / live processes · 👁 = code-read finding · 📚 = docs audit (claims re-verified against code).
@@ -162,6 +162,45 @@ Not exploitable today (listing ids are 24-char hex, verified in the `debug_html.
 
 ---
 
+## Phase 6 — Addendum: findings from Phase 1 implementation (appended 2026-12-29)
+
+Discovered while implementing and verifying Phase 1 (the 1.1 regression-test fixture and the Ctrl-C end-to-end attempts each surfaced one). Not part of the original review snapshot. Note: Phase 1 was implemented on 2026-12-29 (three fix commits), and the test suite has grown from the 22 baseline tests to 31 (9 regression tests added alongside the fixes).
+
+### 6.1 Module-level `basicConfig()` in `backfill_images.py` kills `main.py`'s file logging ✅ — `backfill_images.py:32-37`
+
+**Problem:** `backfill_images.py` calls `logging.basicConfig(level=INFO, format=…, datefmt=…)` at module level, with a format string *identical* to `main.py`'s. `main.py` imports `backfill_images` (line 19) **before** its own `basicConfig` (line 25) — so by the time `main.py` configures logging, the root logger already has a handler, and `basicConfig` is a documented no-op in that case (without `force=True`). Result: `main.py`'s `StreamHandler(sys.stdout)` and — critically — `FileHandler("data/monitor.log")` are never attached. Every INFO line from the scrape pipeline goes to the bare stderr handler instead; `data/monitor.log` is never written again.
+
+**Why nobody noticed:** backfill's handler uses the same format as `main.py`'s, so terminal output looks identical — only the file copy is missing.
+
+**Evidence (runtime-proven):**
+
+- Import bisect: root logger has no handlers before `import backfill_images`, and `[StreamHandler <stderr>]` + level INFO after it.
+- `data/monitor.log`'s last entry is **2026-04-26**, while `scrape_runs` shows healthy runs on 2026-12-28/29 (ids 1431–1436, status `ok`, 144 listings, ~4h cadence), and the long-running `main.py` (up since 2026-12-20) has written zero lines in ~8 months.
+- `viewer.py` is unaffected — its import chain doesn't touch root before `basicConfig` (`data/monitor_viewer.log` is being written live, 43 MB). `recommender.py` already models the correct pattern: module-level `NullHandler`, `basicConfig` only under `if __name__ == "__main__"`.
+
+**Fix (one line):** move backfill's `basicConfig` into its `if __name__ == "__main__":` block so importing it doesn't touch root logging. Optional belt-and-braces: `force=True` on `main.py`'s `basicConfig`.
+
+**Cross-reference:** 2.4 — `main.py`'s `FileHandler` path is also cwd-relative; revive file logging and fix the path in the same pass.
+
+**Verify:** run `python main.py --schedule` briefly → `data/monitor.log` gets a current-dated timestamped line; `python backfill_images.py --dry-run` still logs correctly from its own CLI.
+
+### 6.2 Standalone recommender crashes on a viewer-less DB ✅ — `recommender.py` CLI, `storage.py`
+
+**Problem:** `storage.init_db()`'s base schema creates `listings` without the review columns (`reviewed`, `interested`, `notes`, `downvoted` — added only by `viewer_shared._ensure_review_columns()`) or the score columns (`score`, `score_reason` — added only by `recommender._ensure_score_columns()`). The recommender CLI never calls any ensure function: `python recommender.py --profile-only` (documented in CLAUDE.md → Development Commands) hits `_saved_listings_for_profile` → `OperationalError: no such column: notes` on any DB where `viewer.py` has never run.
+
+**Evidence (runtime-proven):** the Phase 1.1 regression fixture reproduced this exactly — its first version (calling only `storage.init_db()`) failed with `no such column: notes`; adding `_ensure_review_columns()` to the fixture setup (mirroring `main.py` + `viewer.py`) fixed it. Also reproduced on scratch DB copies.
+
+**Relation:** same family as 1.2 — schema ownership scattered across three modules with no single authority. 1.2 fixed the viewer's entry point; this is the recommender's.
+
+**Fix options:**
+
+- **(a) Minimal:** have the recommender's entry points ensure the full schema before touching the DB — `run_recommender()` (add `init_db()` + `_ensure_review_columns()` next to its existing `_ensure_score_columns()`) and the CLI `__main__` path.
+- **(b) Consolidate** (the "single authority" option already floated in 1.2): move every column guarantee into `storage.init_db()`, then every entry point — scraper, viewer, recommender CLI, backfill — just calls `init_db()` once.
+
+**Verify:** fresh scratch DB → `python recommender.py --profile-only` → clean error path (e.g. "no saved listings found"), not `OperationalError`.
+
+---
+
 ## Suggested execution order
 
 1. **Phase 1** (three small fixes: 1.1, 1.2, 1.3) — each removes a user-visible failure; ~1-2h total.
@@ -169,6 +208,7 @@ Not exploitable today (listing ids are 24-char hex, verified in the `debug_html.
 3. **Phase 2 remainder + Phase 3** — one cleanup pass; 3.12 (test hygiene) should go first within Phase 3 so later test runs are safe.
 4. **Phase 4 + 5** — hardening and mechanical cleanup; can be split into separate commits.
 5. After each phase: re-run `pytest` (22 baseline tests must stay green) and spot-check the viewer manually.
+6. **Phase 6 addendum** — 6.1 is a one-line fix worth doing immediately, paired with 2.4 so file logging comes back with absolute paths; 6.2 pairs with 1.2's migration-consolidation decision (minimal entry-point fix now, or the single-authority refactor — or (b) once, covering both).
 
 ## What this review deliberately did NOT change
 

@@ -57,12 +57,16 @@ def start(scrape_fn) -> None:
             time.sleep(1)           # short sleep — interrupted by Ctrl-C on Windows
     except (KeyboardInterrupt, SystemExit):
         log.info("Scheduler stopped by user")
-        _scheduler.shutdown(wait=False)
+        stop()
 
 
 def stop() -> None:
-    """Called by main.py's signal handler to tear down the scheduler."""
-    _scheduler.shutdown(wait=False)
+    """Idempotent teardown. Safe to call from main.py's signal handler and
+    from start()'s exit path — including when the scheduler never started
+    or was already shut down (APScheduler raises SchedulerNotRunningError
+    in both of those cases)."""
+    if _scheduler.running:
+        _scheduler.shutdown(wait=False)
 
 
 # ── Private helpers ────────────────────────────────────────────────────────────

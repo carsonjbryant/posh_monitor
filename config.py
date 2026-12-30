@@ -59,7 +59,7 @@ BACKFILL_MAX_ATTEMPTS = 5
 OLLAMA_MODEL       = "qwen3.5:9b"
 
 # How many saved-listing images to include when building the profile.
-# More = richer profile, but slower + more VRAM. 12 is a good balance.
+# More = richer profile, but slower + more VRAM.
 MAX_PROFILE_IMAGES = 15
 
 # Score threshold above which a listing is considered "recommended"

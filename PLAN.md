@@ -1,6 +1,6 @@
 # Review Findings & Fix Proposal
 
-> **Status:** Phase 1 (1.1–1.3), all of Phase 2, and Phase 6 (6.1, 6.2) implemented 2026-12-29 on branch `review` (ten fix commits; test suite grown 22 → 52). Phases 3–5: proposal only — Phase 2 and Phase 3 claims were re-verified against current HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited; evidence per item).
+> **Status:** Phase 1 (1.1–1.3), all of Phase 2, all of Phase 3, and Phase 6 (6.1, 6.2) implemented 2026-12-29 on branch `review` (thirteen fix commits; test suite grown 22 → 60). Phases 4–5: proposal only — Phase 2 and Phase 3 claims were re-verified against current HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited; evidence per item).
 > **Baseline:** branch `review` cut from `main` @ `6b94d47` ("docs: add CHANGELOG.md with 1.0.0 and 1.1.0 entries").
 > **Review scope:** full stack (47 tracked files, ~3,700 LOC Python + ~2,600 LOC frontend + docs), 2026-12-29.
 > **Evidence key:** ✅ = runtime-proven against scratch DB copies / live processes · 👁 = code-read finding · 📚 = docs audit (claims re-verified against code).
@@ -159,6 +159,13 @@ Observed: "Scoring listing 1 of 12…" during profile build; "Building taste pro
 
 **Re-audited 2026-12-29 against current HEAD (post-fix-commits):** all fourteen items still hold. Table line refs are as of baseline `6b94d47`; items touched by today's fix commits drifted — e.g. 3.2 `_listings_to_score` :418→:392, 3.9 helpers → storage.py:197 / recommender.py:92 / viewer_shared.py:16 / backfill_images.py:165, 3.11 launch :186→:195, 3.13 → backfill_images.py:187 / recommender.py:416, 3.14 viewer.py comment :97→:96. Re-locate by symbol when implementing.
 
+**Implemented 2026-12-29** (four commits, grouped by severity — `recommender.py`/`backfill_images.py`/`storage.py` each carry changes for several items, so file-boundary grouping won over per-item commits):
+
+- **3.12 first** (the test-safety hazard): `tests/test_settings.py` now monkeypatches `settings._SETTINGS_FILE` to a temp path via an `isolated_settings` fixture — five of its tests used to write to — and unlink — the real `data/settings.json`. Verified with a sentinel file: a full suite run leaves it untouched. The vestigial `__main__` block and unused `tempfile` import went away with the rewrite.
+- **3.1 + 3.5** (`fix(analytics)`): the recommended-count SQL takes `RECOMMEND_THRESHOLD` as a bound parameter; the `analytics.js` gold-bar coloring uses the `RECOMMEND_THRESHOLD` constant the page already injects; the Bayes cache TTL is read per call via `get_settings()`. Tests: `tests/test_analytics_config.py` (3).
+- **3.9 + 3.10 + 3.11 + 3.13** (one consolidation commit): 3.9 — a single `storage.connect()` (Row factory + WAL + a 15s busy timeout, the second line of defense deferred from 2.2); recommender and viewer_shared alias-import it so their call sites are unchanged, backfill uses it directly; dead `DB_PATH` patches cleaned from six test files; `tests/test_db_connect.py` (2) pins the pragmas and the helper identity. 3.13 — both CLIs require `--limit` ≥ 1 (`parser.error`); the library sites use `if limit is not None:` so an explicit 0 does nothing instead of everything; the settings-UI validator stays `min: 1`; tests: `tests/test_limit_validation.py` (3). 3.10 + 3.11 — new `browser.py` with `launch_stealth()`: one fingerprint (config UA, 1440×900 viewport, en-US, America/New_York, context-level stealth) for scraper, backfill, and the posh save; posh's hardcoded UA is gone; backfill now honors the HEADLESS setting and creates its pages from the stealthed context. Verified by a real-browser smoke test reading UA/viewport/timezone/locale back from a page and confirming `navigator.webdriver` is masked.
+- **Docs/metadata items** (`docs` commit): 3.2 — the recommender docstring now describes real selection behavior (unscored, non-downvoted, scored once; explicit rescore flags). 3.6 — `save_listings` docstring scoped to what the upsert actually patches (`image_url`/`local_image`/`description`). 3.3 — version aligned to **1.1.0** (the tagged release; a 1.2.0 bump is a merge-time decision, deliberately not made here) and the placeholder pyproject description replaced. 3.4 — dark-mode docs corrected to the ◐ masthead button. 3.7 — `DELETE /api/settings` added to CLAUDE.md's route list. 3.8 — `settings.json` added to both data-directory listings. 3.14 — stale comments fixed: kde.js's served-route description, config.py's "12 is a good balance", and the dead `_warm_bayes_cache` deleted from viewer.py.
+
 ---
 
 ## Phase 4 — Security hardening (theoretical; data source is Poshmark scraping)
@@ -249,3 +256,17 @@ Discovered while implementing and verifying Phase 1 (the 1.1 regression-test fix
 - The live DB (`data/listings.db`) was only read; all proofs ran against copies in `.scratch/` (now cleaned).
 - `data/debug_html.html` (untracked, gitignored) was used read-only as a parser fixture: 144/144 tiles parsed, all fields present; 40/144 tiles have no image — exactly what backfill exists for, working as designed.
 - `ruff`/`pytest` were installed into the venv for checking only.
+
+---
+
+## Final step — release realignment (noted 2026-12-29)
+
+When the `review` branch is ready to ship:
+
+1. Pick the version number — 1.2.0 is the natural next step (the review
+   fixes include behavior changes, not just cosmetics).
+2. Rename the CHANGELOG's `## [Unreleased]` section to that version with
+   the release date.
+3. Bump `version` in `pyproject.toml` and `uv.lock` to match (currently
+   aligned to the tagged 1.1.0), and run `uv lock` to confirm.
+4. Tag (`git tag vX.Y.Z`) and push the tags.

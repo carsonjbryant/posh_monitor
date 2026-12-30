@@ -1,6 +1,7 @@
 /**
  * kde.js — Pure math kernel density estimation functions for price distribution visualization.
- * Used by viewer.py's HTML_TEMPLATE for rendering price distribution charts.
+ * Served at /viewer/kde.js and used by static/js/analytics.js for
+ * rendering price distribution charts.
  */
 
 function gaussianKde(values, ceiling, bandwidth, nPoints = 200) {

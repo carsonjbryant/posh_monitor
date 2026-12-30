@@ -1,6 +1,6 @@
 # Review Findings & Fix Proposal
 
-> **Status:** All phases implemented 2026-12-29–30 on branch `review` (test suite grown 22 → 76); the only deliberate holdout is the BLE001 bare-except tightening deferred under 5.11. Phase 2/3 claims were re-verified against HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited); Phase 4/5 were re-audited the same day before implementation.
+> **Status:** All phases implemented 2026-12-29–30 on branch `review` (test suite grown 22 → 76; ruff clean at 0 findings — the deferred judgment calls were resolved under 5.11 the same day). Phase 2/3 claims were re-verified against HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited); Phase 4/5 were re-audited the same day before implementation.
 > **Baseline:** branch `review` cut from `main` @ `6b94d47` ("docs: add CHANGELOG.md with 1.0.0 and 1.1.0 entries").
 > **Review scope:** full stack (47 tracked files, ~3,700 LOC Python + ~2,600 LOC frontend + docs), 2026-12-29.
 > **Evidence key:** ✅ = runtime-proven against scratch DB copies / live processes · 👁 = code-read finding · 📚 = docs audit (claims re-verified against code).
@@ -361,7 +361,7 @@ cleanup ran in the recorded order):
 - **5.8** Downvoted + interested can both be 1 (frontend toggles are independent) → the same listing lands in *both* LIKED and DOWNVOTED taste-profile sets — contradictory signal to the LLM. Decide precedence (e.g. downvote wins) in `build_taste_profile` or block the toggles in the UI.
 - **5.9** `unscored` stat counts downvoted listings, which normal runs never score — the Recommend badge overstates pending work. Exclude downvoted from the count.
 - **5.10** `scraper.py` writes `data/debug_html.html` unconditionally on every successful run — gate behind a debug flag or remove.
-- **5.11** Ruff leftovers: 7× unused imports (F401), 5× no-newline-at-EOF (W292), E701/E721/PIE790 — all mechanical. (`ruff` + `pytest` were installed into `.venv` for this review; they're self-ignored via `.venv/.gitignore`.) **Update 2026-12-30:** implemented — mechanical auto-fixes only, 42 → 13 remaining. The breakdown above was already stale (the rewrites absorbed W292/E701/E721/PIE790); the re-audit found I001×11, F401×11, BLE001×10, UP017×4 plus singletons. The remaining 13 are judgment calls (BLE001×10 + ASYNC230/LOG015/TRY401), deliberately deferred to a separate pass. See the note below.
+- **5.11** Ruff leftovers: 7× unused imports (F401), 5× no-newline-at-EOF (W292), E701/E721/PIE790 — all mechanical. (`ruff` + `pytest` were installed into `.venv` for this review; they're self-ignored via `.venv/.gitignore`.) **Update 2026-12-30:** implemented — mechanical auto-fixes only, 42 → 13 remaining. The breakdown above was already stale (the rewrites absorbed W292/E701/E721/PIE790); the re-audit found I001×11, F401×11, BLE001×10, UP017×4 plus singletons. The remaining 13 are judgment calls (BLE001×10 + ASYNC230/LOG015/TRY401); they were deferred at the time, then resolved immediately afterward — see the itemized note below.
 
 **Implemented 2026-12-30** (all remaining items; suite 63 → 76):
 
@@ -397,6 +397,52 @@ cleanup ran in the recorded order):
   `tests/test_recommender_state.py` (unload on early-return / success / CLI
   paths, atomic-claim 409), and an unscored-stat exclusion test in
   `tests/test_analytics_config.py`.
+
+**Deferred ruff findings — itemized and resolved (2026-12-30).** The 13
+judgment-call findings from the mechanical pass, with finding locations
+as of `1145eb3` and the resolution chosen for each (resolution sites are
+cited at their current lines, which may have shifted a row or two):
+
+- **BLE001 ×10 — kept as intentional; resolved two ways.** Every one is
+  a resilience boundary where a narrowed catch would turn "skip one
+  item" into "crash the batch" or "hang the UI forever". The four
+  once-per-operation failure sites now log the full traceback
+  (`log.exception` / `exc_info=True`) — which ruff's BLE001 exempts
+  outright, no suppression needed, and a traceback is exactly what a
+  systemic failure needs:
+  - `main.py:99` — backfill boundary (stays `log.warning`: the failure
+    is non-fatal, but `exc_info=True` keeps the traceback)
+  - `recommender.py:337` — profile-build Ollama call; the returned
+    status string stays a clean one-liner, the traceback goes to the log
+  - `routes/posh.py:66` — save thread; the result message is unchanged
+  - `routes/recommender.py:85` — recommend thread; shared state unchanged
+  The six per-item/best-effort sites keep the broad catch with a
+  `# noqa: BLE001` justification comment; four of them also gained the
+  exception class name in the message (`type(exc).__name__`), so a bug
+  in our own code no longer hides behind "Ollama error"-style text:
+  - `backfill_images.py:207` — one bad page must not stop the whole run
+  - `recommender.py:73` — model unload is best-effort cleanup (debug)
+  - `recommender.py:126` — PIL/file I/O raise a wide family; skip one image
+  - `recommender.py:224` — a cache-read hiccup means "rebuild"; the
+    silent fallback also gained a `log.debug` (it swallowed without a trace)
+  - `recommender.py:539` — one bad LLM response skips one listing, not the run
+  - `storage.py:252` — network/PIL/disk failures skip one image, not the batch
+- **TRY401 — fixed** (`main.py:103`): the exception object was duplicated
+  between the log message and the traceback; `log.exception` prints it
+  anyway. Removing it made `exc` unused, so the handler became a bare
+  `except Exception:` (F841 cascade — and `logging.exception` also
+  exempts a handler from BLE001, which is why this site never appeared
+  in the blind-except list).
+- **ASYNC230 — fixed** (`scraper.py:105`): the `DEBUG_ARTIFACTS` dump now
+  writes via `asyncio.to_thread` instead of blocking `open()` in the
+  event loop.
+- **LOG015 — fixed** (`viewer.py:51`): the per-request timing log moved
+  from the root logger to a module logger (`logging.getLogger(__name__)`).
+
+Result: ruff **13 → 0**, suite unchanged at 76/76. All behavior changes
+are diagnostics-only: tracebacks at the four once-per-operation failure
+sites, exception class names in the per-item one-liners, the new debug
+log on the silent cache fallback, and the non-blocking debug-dump write.
 
 ---
 

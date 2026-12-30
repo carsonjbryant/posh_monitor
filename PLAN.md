@@ -180,6 +180,93 @@ Not exploitable today (listing ids are 24-char hex, verified in the `debug_html.
 
 **Verified clean (no action):** SQL in `/api/listings` is properly parameterized; sort is whitelist-based (`listings.py:58-66`); `api_review` column whitelist is sound; no injection found in any route; `send_from_directory` guards `/images/`; WAL mode is on in the live DB.
 
+### Phase 4 execution plan & isolated click tour (noted 2026-12-29)
+
+Decisions from the walkthrough:
+
+- **Ordering:** small hardening first — 4.1 + 4.3 + 4.4 in one commit (4.5's
+  vendoring joins it or stands alone, per grouping preference). **4.2 goes
+  last, as its own commit**: its diff should contain exactly one thing — the
+  wiring rewrite — so review and rollback stay clean.
+- **4.2 approach: Option B** (data attributes + event delegation). Note the
+  original bullet's "add `'` escaping" suggestion is technically
+  insufficient: inline `onclick` values are HTML-decoded *before* the JS
+  engine compiles them, so `&#39;` becomes a raw `'` again and a quote can
+  still end the string early. B removes the class entirely — `data-id`
+  values are never parsed as code. Open option: **A2** (parser rejects
+  non-24-hex ids at `parser.py:70`, ~3 lines + pytest) as a tiny standalone
+  commit or folded into B's as defense-in-depth — undecided.
+- **B implementation preconditions:** (1) first map current click behavior
+  by reading the full `buildCard` template — today a button click may bubble
+  into the card's own `openInFocus` handler; delegation fires only the
+  innermost action, a deliberate change to confirm, not discover mid-rewrite;
+  (2) the delegated listener registers once at module level (the inverse of
+  the 5.3 per-render leak); (3) reproduce the ctrl/meta + non-left-button
+  passthrough from `listings.js:46` as ordinary code with `preventDefault()`.
+
+**Verification: manual click tour in a `git worktree` (zero repo diff).**
+A second `viewer.py --port 5001` is safe as a *server* but would share
+`data/` with the running one — `config.py:9-12` derives all paths from
+`__file__` with no override — so tour writes (toggles, notes, focus-mode
+auto-mark-reviewed) would land in the real DB, the Save button would reach
+the real Poshmark account via the shared session, and the settings page
+would write the real `settings.json` the running scraper re-reads each
+cycle. Isolation instead:
+
+1. `git worktree add --detach ../poshmark_tour review` — sibling checkout of
+   the review tip (the fixed code); the long-running server keeps serving
+   old code from the main tree, untouched.
+2. `mkdir -p ../poshmark_tour/data`, then copy the DB with SQLite's backup
+   API (safe while live processes write; a plain file copy could catch a
+   half-written WAL state). The directory must exist first — config only
+   auto-creates it when the tour server first imports, which is later:
+   `.venv/Scripts/python.exe -c "import sqlite3; s=sqlite3.connect('data/listings.db'); d=sqlite3.connect('../poshmark_tour/data/listings.db'); s.backup(d); d.close(); s.close()"`
+3. Share images read-only without duplicating them — a junction:
+   `cmd /c mklink /J "C:\git_code\poshmark_tour\data\images" "C:\git_code\poshmark_scraper\data\images"`
+4. Deliberately do **not** copy `posh_session.json` — the tour server
+   reports no-session, so the Save button cannot touch the real account.
+   That is a safety feature for the tour, not a gap.
+5. Launch from the worktree directory with the main venv's interpreter:
+   `C:/git_code/poshmark_scraper/.venv/Scripts/python.exe viewer.py --port 5001`
+   (`sys.path[0]` is the worktree, so this runs review-branch code; the
+   worktree gets its own logs, settings.json, and taste profile for free.)
+6. Tour coverage: every card button (seen/saved/downvote/open), notes
+   textarea, focus-mode navigation + auto-mark-reviewed, deep links,
+   ctrl+click and right-click passthrough (B's moved modifier logic),
+   pagination scroll + dedup, filter bar, dark mode, analytics render
+   (vendored Chart.js must work), posh-save no-session messaging, settings
+   page (safe here — writes the worktree's own `settings.json`). Skip ✦
+   Recommend unless an Ollama run is wanted (harmless on the copy, but it
+   loads the model).
+7. Cleanup, in this order: remove the junction first (`cmd /c rmdir
+   "C:\git_code\poshmark_tour\data\images"` — removes the link, never the
+   target), then `git worktree remove ../poshmark_tour --force` (`--force`
+   because `data/` holds the copied DB). The order matters: a recursive
+   removal that follows the junction would take the real images with it.
+
+**Implemented 2026-12-29 (4.1, 4.3, 4.4, 4.5 — 4.2/B deferred to its own
+commit as planned):**
+
+- 4.1: `<img src>` now interpolates `esc(imgSrc)` (`listings.js`) — the
+  attribute-breakout is closed with the escaping tool appropriate for the
+  context (no JS-decode trap here, unlike 4.2's onclick pattern).
+- 4.3: threshold injected via `| tojson` (`index.html`).
+- 4.4: new `safePoshUrl()` allowlist in `app.js` (prefixes
+  `https://poshmark.com/` and `https://www.poshmark.com/`), applied at all
+  three sites: `openListing` and `focusOpen` toast a warning and log the
+  rejected URL to console; the focus-image anchor degrades to a dead `#`
+  link (missing post_url keeps its old empty-href behavior). The live DB
+  already contained one non-poshmark.com post_url (an apps.apple.com
+  app-promo link), so the allowlist meets real data, not hypothetical.
+- 4.5: Chart.js 4.4.1 vendored to `static/vendor/chart.umd.min.js`
+  (200,807 bytes; version string present; `node --check` clean), template
+  tag swapped with a provenance comment; no external `<script>` tags
+  remain. Google Fonts (`index.html:7-8`) are still external — surfaced,
+  deliberately out of scope.
+- Regression tests: `tests/test_index_template.py` (3 tests — tojson
+  rendering incl. an override, vendored file actually served, no external
+  script tags). Suite 60 → 63.
+
 ---
 
 ## Phase 5 — Smells & leftovers (mechanical)

@@ -518,3 +518,25 @@ When the `review` branch is ready to ship:
 3. Bump `version` in `pyproject.toml` and `uv.lock` to match (currently
    aligned to the tagged 1.1.0), and run `uv lock` to confirm.
 4. Tag (`git tag vX.Y.Z`) and push the tags.
+
+---
+
+## Post-review additions (2026-12-30)
+
+Three user-requested improvements beyond the original findings, landed
+after the deferred-ruff resolution:
+
+- **Settings-load coercion** — `get_settings()` type-checks overrides from
+  `data/settings.json` against the defaults: string booleans, numeric
+  strings, and integral floats are coerced; bad values fall back to the
+  default with a logged warning; unknown keys are ignored. `save_settings`
+  cleans existing file contents so a bad hand-edited key self-heals on the
+  next API save. Tests: `tests/test_settings_coercion.py` (6).
+- **Deep-link URL kept on miss** — `handleUrlParams` cleans the address bar
+  only when `openInFocus` actually opened the listing (it now returns
+  true/false); on a miss the id stays in the URL for copy-and-retry (the
+  2.5 toast explains the miss).
+- **Favicon** — `static/favicon.svg` (shirt glyph in the app's accent color
+  `#b5341a`) declared in the template head; removes the automatic
+  /favicon.ico 404 seen in the click-tour logs. Guarded by
+  `tests/test_index_template.py::test_favicon_is_declared_and_served`.

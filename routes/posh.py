@@ -2,12 +2,15 @@
 
 import asyncio
 import json
+import logging
 import random
 import threading
 
 from flask import Blueprint, jsonify
 
 from viewer_shared import SESSION_FILE, _connect
+
+log = logging.getLogger(__name__)
 
 posh_bp = Blueprint("posh", __name__)
 
@@ -60,7 +63,8 @@ def api_posh_save(listing_id):
             asyncio.set_event_loop(loop)
             outcome = loop.run_until_complete(_playwright_save(post_url))
             result.update(outcome)
-        except Exception as exc:
+        except Exception as exc:  # the thread must always record a result, or the waiter hangs until timeout
+            log.exception("Posh save failed for %s", post_url)
             result.update({"ok": False, "status": "error", "message": str(exc)})
         finally:
             event.set()

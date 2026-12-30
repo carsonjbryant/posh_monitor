@@ -96,11 +96,13 @@ async def _run_scrape_async() -> None:
         log.info("Starting post-scrape backfill (limit=%d) …", cfg["BACKFILL_LIMIT_PER_RUN"])
         try:
             await run_backfill(dry_run=False, limit=cfg["BACKFILL_LIMIT_PER_RUN"])
-        except Exception as backfill_exc:
-            log.warning("Backfill encountered an error (non-fatal): %s", backfill_exc)
+        except Exception:  # a backfill failure must never kill the scrape cycle
+            # exc_info keeps the traceback: a failure reaching here is systemic
+            # (browser launch, DB), not a per-listing hiccup.
+            log.warning("Backfill encountered an error (non-fatal)", exc_info=True)
 
-    except Exception as exc:
-        log.exception("Unexpected error during scrape run #%d: %s", run_id, exc)
+    except Exception:
+        log.exception("Unexpected error during scrape run #%d", run_id)
         storage.finish_run(run_id, _now(), 0, 0, status="error")
 
 

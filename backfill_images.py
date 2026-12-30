@@ -204,8 +204,8 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
             try:
                 await page.goto(detail_url, wait_until="networkidle", timeout=20_000)
                 html = await page.content()
-            except Exception as exc:
-                log.error("  ✗ Failed to load page: %s", exc)
+            except Exception as exc:  # noqa: BLE001 — per-listing resilience: one bad page must not stop the whole run
+                log.error("  ✗ Failed to load page [%s]: %s", type(exc).__name__, exc)
                 # Page load failed — don't count this as a backfill attempt.
                 # The listing didn't get a fair shot.
                 continue

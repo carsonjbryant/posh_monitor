@@ -4,6 +4,7 @@ Responsible ONLY for loading the page and returning raw HTML.
 All parsing logic lives in parser.py.
 """
 
+import asyncio
 import logging
 import random
 
@@ -102,8 +103,8 @@ async def fetch_search_html() -> str | None:
         # parser or the scrape itself (set DEBUG_ARTIFACTS=true to enable).
         if cfg.get("DEBUG_ARTIFACTS"):
             debug_html_path = DATA_DIR / "debug_html.html"
-            with open(debug_html_path, "w", encoding="utf-8") as f:
-                f.write(html)
+            # to_thread keeps the event loop free while the (optional) dump writes.
+            await asyncio.to_thread(debug_html_path.write_text, html, encoding="utf-8")
             log.info("Wrote scraped HTML to %s", debug_html_path)
 
         return html

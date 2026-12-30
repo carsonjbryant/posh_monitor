@@ -36,6 +36,8 @@ logging.basicConfig(
     ],
 )
 
+log = logging.getLogger(__name__)
+
 app = Flask(__name__)
 
 
@@ -48,7 +50,7 @@ def _log_start():
 def _log_timing(response):
     if request.path.startswith("/api/"):
         elapsed = time.time() - getattr(request, "start_time", time.time())
-        logging.info("%s %s -> %d in %.3fs", request.method, request.path, response.status_code, elapsed)
+        log.info("%s %s -> %d in %.3fs", request.method, request.path, response.status_code, elapsed)
     return response
 
 

@@ -1,10 +1,13 @@
 """Recommender API routes."""
 
+import logging
 import threading
 
 from flask import Blueprint, jsonify, request
 
 from viewer_shared import _recommender_state
+
+log = logging.getLogger(__name__)
 
 recommender_bp = Blueprint("recommender", __name__)
 
@@ -79,7 +82,8 @@ def api_recommend():
             else:
                 _recommender_state["status"]  = "error"
                 _recommender_state["message"] = result.get("error", "Unknown error")
-        except Exception as exc:
+        except Exception as exc:  # the thread must record the error in shared state, or the UI sticks on "running"
+            log.exception("Recommender run failed")
             _recommender_state["status"]  = "error"
             _recommender_state["message"] = str(exc)
         finally:

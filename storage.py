@@ -249,6 +249,6 @@ def _download_image(listing_id: str, url: str) -> str | None:
             dest.write_bytes(resp.read())
         log.debug("Downloaded image: %s", filename)
         return filename
-    except Exception as exc:
-        log.warning("Failed to download image for %s: %s", listing_id, exc)
+    except Exception as exc:  # noqa: BLE001 — per-image resilience: network, PIL, and disk failures skip one image, not the batch
+        log.warning("Failed to download image for %s [%s]: %s", listing_id, type(exc).__name__, exc)
         return None

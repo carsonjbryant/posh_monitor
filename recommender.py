@@ -70,7 +70,7 @@ def _unload_model(cfg: dict) -> None:
             keep_alive="0s",
         )
         log.info("Model unloaded — memory freed")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — cleanup is best-effort; unloading must never raise into the caller
         log.debug("Model unload skipped: %s", exc)
 
 
@@ -123,8 +123,8 @@ def _load_image_b64(local_image: str | None) -> str | None:
             img.save(buf, format="PNG")
             return base64.b64encode(buf.getvalue()).decode("utf-8")
         return base64.b64encode(path.read_bytes()).decode("utf-8")
-    except Exception as exc:
-        log.warning("Could not load image %s: %s", local_image, exc)
+    except Exception as exc:  # noqa: BLE001 — PIL and file I/O raise a wide family; one bad image is skipped, not fatal
+        log.warning("Could not load image %s [%s]: %s", local_image, type(exc).__name__, exc)
         return None
 
 
@@ -221,7 +221,8 @@ def _profile_is_stale() -> bool:
             ).fetchone()[0]
         return (current_saved != cached_saved) or (current_downvoted != cached_downvoted) \
             or (cur_sn != cached_sn) or (cur_dn != cached_dn)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 — any hiccup reading the cache counts as "stale" and triggers a rebuild
+        log.debug("Cache staleness check failed (%s) — treating profile as stale", exc)
         return True
 
 
@@ -333,9 +334,11 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> tuple[dict, st
         log.error(error)
         log.debug("Raw response: %s", raw)
         return {}, error
-    except Exception as exc:
+    except Exception as exc:  # client/response shapes vary by Ollama version; report, don't crash the pipeline
         error = f"Ollama call failed: {exc}"
-        log.error(error)
+        # log.exception adds the server-side traceback; the returned string
+        # stays a clean one-liner for the API status message.
+        log.exception(error)
         return {}, error
 
     # Cache to disk with metadata
@@ -533,8 +536,8 @@ def score_listings(
                 log.warning("Invalid JSON for listing %s: %s", item["listing_id"], exc)
                 skipped += 1
                 continue
-            except Exception as exc:
-                log.error("Ollama error scoring %s: %s", item["listing_id"], exc)
+            except Exception as exc:  # noqa: BLE001 — per-listing resilience: one bad LLM response skips one listing, not the run
+                log.error("Ollama error scoring %s [%s]: %s", item["listing_id"], type(exc).__name__, exc)
                 skipped += 1
                 continue
 

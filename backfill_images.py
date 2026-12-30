@@ -21,13 +21,12 @@ import argparse
 import asyncio
 import logging
 import re
-import sqlite3
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
-from config import DB_PATH  # path is not user-configurable
+from browser import launch_stealth
 from settings import get_settings
-from storage import _download_image, init_db
+from storage import _download_image, connect, init_db
 
 log = logging.getLogger("backfill")
 log.addHandler(logging.NullHandler())
@@ -162,8 +161,7 @@ def extract_all_fields(html: str, listing_id: str) -> dict:
 
 async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
     cfg = get_settings()
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
+    conn = connect()
 
     # Fetch all listings missing ANY recoverable field, not yet at max attempts
     rows = conn.execute(
@@ -184,7 +182,7 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
         (cfg["BACKFILL_MAX_ATTEMPTS"],),
     ).fetchall()
 
-    if limit:
+    if limit is not None:
         rows = rows[:limit]
 
     log.info("Found %d listings with at least one missing field", len(rows))
@@ -192,7 +190,7 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
         log.info("DRY RUN — no changes will be written")
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser, context = await launch_stealth(p)
 
         for i, row in enumerate(rows, 1):
             listing_id = row["listing_id"]
@@ -201,7 +199,7 @@ async def backfill(dry_run: bool = False, limit: int | None = None) -> None:
 
             log.info("[%d/%d] Processing %s (backfill attempt %d/%d)", i, len(rows), listing_id, row["backfill_attempts"] + 1, cfg["BACKFILL_MAX_ATTEMPTS"])
 
-            page = await browser.new_page()
+            page = await context.new_page()
             try:
                 await page.goto(detail_url, wait_until="networkidle", timeout=20_000)
                 html = await page.content()
@@ -303,6 +301,9 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without writing to DB")
     parser.add_argument("--limit",   type=int, default=None, help="Only process first N listings")
     args = parser.parse_args()
+
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be >= 1; omit the flag to process all listings")
 
     # Single migration authority: guarantee the full schema before querying.
     init_db()

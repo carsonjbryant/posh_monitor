@@ -29,7 +29,6 @@ def scratch_env(tmp_path, monkeypatch):
     """
     db_path = tmp_path / "listings.db"
     monkeypatch.setattr(storage, "DB_PATH", db_path)
-    monkeypatch.setattr(recommender, "DB_PATH", db_path)
     monkeypatch.setattr(recommender, "PROFILE_FILE", tmp_path / "taste_profile.json")
     storage.init_db()
     return db_path

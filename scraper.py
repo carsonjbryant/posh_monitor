@@ -8,8 +8,8 @@ import logging
 import random
 
 from playwright.async_api import async_playwright, TimeoutError as PWTimeout
-from playwright_stealth import Stealth
 
+from browser import launch_stealth
 from config import DATA_DIR
 from settings import get_settings
 
@@ -28,19 +28,7 @@ async def fetch_search_html() -> str | None:
     log.info("Launching browser (headless=%s)", cfg["HEADLESS"])
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=cfg["HEADLESS"])
-        context = await browser.new_context(
-            user_agent=cfg["USER_AGENT"],
-            viewport={"width": 1440, "height": 900},
-            locale="en-US",
-            timezone_id="America/New_York",
-        )
-
-        # Apply stealth patches to the context before any page is created so
-        # that init scripts run on every page opened from this context.
-        # (2.x API: Stealth.apply_stealth_async takes a context, not a page.)
-        await Stealth().apply_stealth_async(context)
-
+        browser, context = await launch_stealth(p)
         page = await context.new_page()
 
         try:

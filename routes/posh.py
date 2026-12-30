@@ -93,21 +93,13 @@ async def _playwright_save(post_url: str) -> dict:
     """
     from playwright.async_api import async_playwright, TimeoutError as PWTimeout
 
+    from browser import launch_stealth  # lazy: keep the viewer's startup light
+
     session_state = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser, context = await launch_stealth(p, storage_state=session_state)
         try:
-            context = await browser.new_context(
-                storage_state=session_state,
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                locale="en-US",
-            )
-
             page = await context.new_page()
 
             try:

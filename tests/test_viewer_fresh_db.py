@@ -13,18 +13,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import recommender
 import storage
 import viewer
-import viewer_shared
 
 
 @pytest.fixture()
 def fresh_viewer_client(tmp_path, monkeypatch):
     db_path = tmp_path / "listings.db"
     monkeypatch.setattr(storage, "DB_PATH", db_path)
-    monkeypatch.setattr(viewer_shared, "DB_PATH", db_path)
-    monkeypatch.setattr(recommender, "DB_PATH", db_path)
 
     viewer._ensure_schema()  # exact startup sequence used by viewer.main()
 

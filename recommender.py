@@ -5,8 +5,10 @@ Workflow:
   1. build_taste_profile()  — reads all saved (interested=1) listings from DB,
                                sends titles + images to the LLM, and caches a
                                structured taste profile to data/taste_profile.json
-  2. score_listings()       — scores every unreviewed, unscored listing against
-                               the taste profile; writes score + reason to DB
+  2. score_listings()       — scores unscored, non-downvoted listings against
+                               the taste profile (each listing is scored once);
+                               writes score + reason to DB. The --rescore-all
+                               and --rescore-downvoted flags re-score older ones.
 
 Both steps can be triggered:
   - From viewer.py via the /api/recommend route (button in UI)
@@ -25,7 +27,6 @@ import argparse
 import base64
 import json
 import logging
-import sqlite3
 import sys
 from datetime import datetime, timezone
 from io import BytesIO
@@ -34,9 +35,9 @@ from pathlib import Path
 import ollama
 from PIL import Image
 
-from config import DB_PATH, DATA_DIR, IMAGE_DIR  # paths are not user-configurable
+from config import DATA_DIR, IMAGE_DIR  # paths are not user-configurable
 from settings import get_settings
-from storage import init_db
+from storage import connect as _connect, init_db
 
 log = logging.getLogger(__name__)
 log.addHandler(logging.NullHandler())
@@ -87,13 +88,6 @@ def _truncate_desc(desc: str | None, max_len: int = 200) -> str:
 def _fmt_price(price) -> str:
     """Format a price for display, or return a fallback string."""
     return f"${price:.0f}" if price else "no price"
-
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
 
 
 # ── Image helpers ──────────────────────────────────────────────────────────────
@@ -413,10 +407,10 @@ def _listings_to_score(
          WHERE {where}
          ORDER BY scraped_at DESC
     """
-    if limit:
+    if limit is not None:
         sql += " LIMIT ?"
     with _connect() as conn:
-        rows = conn.execute(sql, (limit,) if limit else ()).fetchall()
+        rows = conn.execute(sql, (limit,) if limit is not None else ()).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -649,6 +643,9 @@ def main() -> None:
         help="Max number of listings to score (default: all)",
     )
     args = parser.parse_args()
+
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be >= 1; omit the flag to score all listings")
 
     # Single migration authority: guarantee the full schema before any query.
     init_db()

@@ -25,7 +25,6 @@ import viewer_shared
 def seeded_client(tmp_path, monkeypatch):
     db_path = tmp_path / "listings.db"
     monkeypatch.setattr(storage, "DB_PATH", db_path)
-    monkeypatch.setattr(viewer_shared, "DB_PATH", db_path)
     storage.init_db()
 
     with viewer_shared._connect() as conn:

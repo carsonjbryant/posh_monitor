@@ -49,6 +49,25 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
 
 # ── Public API ─────────────────────────────────────────────────────────────────
 
+def connect() -> sqlite3.Connection:
+    """Open a connection to the listings database — the app's single
+    source of DB connectivity (finding 3.9).
+
+    Every module (storage, recommender, viewer_shared, backfill_images)
+    uses this helper so the Row factory, WAL mode, and busy timeout are
+    uniform. Reads storage.DB_PATH at call time; tests patch it there.
+    """
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    # WAL mode: readers don't block the writer and vice versa.
+    conn.execute("PRAGMA journal_mode=WAL")
+    # Wait up to 15s for a locked database before raising 'database is
+    # locked'. Write transactions are kept short (finding 2.2), so this
+    # is headroom for unexpected contention, not a crutch.
+    conn.execute("PRAGMA busy_timeout = 15000")
+    return conn
+
+
 def init_db() -> None:
     """Create tables and guarantee the full listings schema.
 
@@ -56,7 +75,7 @@ def init_db() -> None:
     recommender CLI, the backfill CLI) must call this before querying or
     writing listings — no other module should guarantee schema itself.
     """
-    with _connect() as conn:
+    with connect() as conn:
         conn.execute(_CREATE_LISTINGS_SQL)
         conn.execute(_CREATE_RUNS_SQL)
     _ensure_listings_columns()
@@ -80,7 +99,7 @@ def _ensure_listings_columns() -> None:
         "score":             "REAL DEFAULT NULL",
         "score_reason":      "TEXT DEFAULT NULL",
     }
-    with _connect() as conn:
+    with connect() as conn:
         existing = {
             row[1]
             for row in conn.execute("PRAGMA table_info(listings)").fetchall()
@@ -96,7 +115,9 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
     """
     Persist a batch of parsed listing dicts.
 
-    - Inserts new listings; patches missing fields on existing ones.
+    - Inserts new listings; on duplicates, patches only image_url,
+      local_image, and description (title/price updates belong to
+      backfill_images.py, which reads the detail pages).
     - Downloads images only for truly new listings if DOWNLOAD_IMAGES is True.
 
     Returns (new_count, total_count).
@@ -108,7 +129,7 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
 
     # Batch existence check — one query instead of N (read-only; opens no
     # write transaction).
-    with _connect() as conn:
+    with connect() as conn:
         all_ids = [item["listing_id"] for item in listings]
         existing_ids = {
             row[0] for row in conn.execute(
@@ -131,7 +152,7 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
                 )
 
     # Single short write transaction — no network I/O inside.
-    with _connect() as conn:
+    with connect() as conn:
         new_count = 0
         for item in listings:
             is_new = item["listing_id"] not in existing_ids
@@ -169,7 +190,7 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
 
 def start_run(started_at: str) -> int:
     """Insert a new scrape_runs row and return its id."""
-    with _connect() as conn:
+    with connect() as conn:
         cur = conn.execute(
             "INSERT INTO scrape_runs (started_at) VALUES (?)", (started_at,)
         )
@@ -179,7 +200,7 @@ def start_run(started_at: str) -> int:
 def finish_run(run_id: int, finished_at: str, new_listings: int,
                total_scraped: int, status: str = "ok") -> None:
     """Update a scrape_runs row when the run completes (or errors)."""
-    with _connect() as conn:
+    with connect() as conn:
         conn.execute(
             """
             UPDATE scrape_runs
@@ -195,19 +216,12 @@ def finish_run(run_id: int, finished_at: str, new_listings: int,
 
 def get_all_listing_ids() -> set[str]:
     """Return the set of every listing_id already stored (for quick lookups)."""
-    with _connect() as conn:
+    with connect() as conn:
         rows = conn.execute("SELECT listing_id FROM listings").fetchall()
     return {r[0] for r in rows}
 
 
 # ── Private helpers ────────────────────────────────────────────────────────────
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    # Enable WAL mode for better concurrent read performance
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
 
 
 

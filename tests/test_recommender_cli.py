@@ -27,7 +27,6 @@ def test_profile_only_on_fresh_db_reports_clean_error(tmp_path):
         "from pathlib import Path\n"
         "import storage, recommender\n"
         "storage.DB_PATH = Path(sys.argv[1])\n"
-        "recommender.DB_PATH = Path(sys.argv[1])\n"
         "recommender.PROFILE_FILE = Path(sys.argv[2])\n"
         "sys.argv = ['recommender.py', '--profile-only']\n"
         "recommender.main()\n"

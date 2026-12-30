@@ -426,11 +426,12 @@
 </div>
 
 <!-- Pass config as global -->
-<script>const RECOMMEND_THRESHOLD = {{ recommend_threshold }};</script>
+<script>const RECOMMEND_THRESHOLD = {{ recommend_threshold | tojson }};</script>
 
 <!-- External scripts (load in dependency order) -->
 <script src="/viewer/kde.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<!-- Chart.js 4.4.1, vendored from cdnjs (finding 4.5): works offline, no third-party request -->
+<script src="/static/vendor/chart.umd.min.js"></script>
 
 <!-- App scripts (load in dependency order) -->
 <script src="/static/js/settings.js"></script>

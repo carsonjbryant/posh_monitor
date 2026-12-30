@@ -44,7 +44,7 @@ function buildCard(item, i) {
     <a class="card__image-wrap" href="/?listing=${id}&mode=focus" target="_blank" rel="noopener noreferrer"
        title="Middle-click or right-click to open in new tab"
        onclick="if(!event.ctrlKey && !event.metaKey && event.button===0){ openInFocus('${id}'); return false; }">
-      ${imgSrc ? `<img src="${imgSrc}" alt="${esc(title)}" loading="lazy">` : `<div class="card__image-placeholder">NO IMAGE</div>`}
+      ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" loading="lazy">` : `<div class="card__image-placeholder">NO IMAGE</div>`}
       <div class="card__badges">
         ${item.is_nwt     ? `<span class="badge badge--nwt">NWT</span>` : ''}
         ${item.interested ? `<span class="badge badge--interest">★ Saved</span>` : ''}
@@ -79,8 +79,15 @@ function buildCard(item, i) {
 async function openListing(id) {
   const r    = await fetch(`/api/open/${id}`, { method: 'POST' });
   const data = await r.json();
-  if (data.url) window.open(data.url, '_blank', 'noopener,noreferrer');
-  else console.warn('No URL returned for listing', id);
+  const safeUrl = safePoshUrl(data.url);
+  if (safeUrl) {
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
+  } else if (data.url) {
+    console.warn('Blocked non-Poshmark URL for listing', id, data.url);
+    toast('Unexpected link format — only poshmark.com listing links open', 'warn');
+  } else {
+    console.warn('No URL returned for listing', id);
+  }
 
   const card = document.querySelector(`[data-id="${id}"]`);
   if (card) {

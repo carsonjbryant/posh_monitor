@@ -335,3 +335,14 @@ function esc(str) {
     .replace(/&/g,'&amp;').replace(/</g,'&lt;')
     .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
+
+// Scheme/domain allowlist for opening listing links (finding 4.4). post_url
+// reaches the page from scraped tile hrefs and backfill's og:url extraction,
+// so treat it as untrusted data: only real Poshmark listing URLs may open.
+// The live DB already contains at least one non-poshmark.com post_url.
+const POSH_URL_PREFIXES = ['https://poshmark.com/', 'https://www.poshmark.com/'];
+function safePoshUrl(url) {
+  return typeof url === 'string' && POSH_URL_PREFIXES.some((p) => url.startsWith(p))
+    ? url
+    : null;
+}

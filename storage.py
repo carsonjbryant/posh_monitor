@@ -8,8 +8,8 @@ import sqlite3
 import urllib.request
 from pathlib import Path
 
-from settings import get_settings
 from config import DB_PATH, IMAGE_DIR  # paths are not user-configurable
+from settings import get_settings
 
 log = logging.getLogger(__name__)
 

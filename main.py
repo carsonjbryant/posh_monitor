@@ -12,15 +12,14 @@ import asyncio
 import logging
 import signal
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from config import DATA_DIR
-
-import storage
 import scheduler as sched
-from scraper import fetch_search_html
-from parser import parse_listings
+import storage
 from backfill_images import backfill as run_backfill
+from config import DATA_DIR
+from parser import parse_listings
+from scraper import fetch_search_html
 from settings import get_settings
 
 # ── Logging setup ──────────────────────────────────────────────────────────────
@@ -61,7 +60,7 @@ def _install_signal_handlers() -> None:
 
 async def _run_scrape_async() -> None:
     """Single end-to-end scrape: fetch → parse → store."""
-    started_at = datetime.now(timezone.utc).isoformat()
+    started_at = datetime.now(UTC).isoformat()
     run_id = storage.start_run(started_at)
     log.info("═══ Scrape run #%d started at %s ═══", run_id, started_at)
 
@@ -149,7 +148,7 @@ def main() -> None:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 if __name__ == "__main__":

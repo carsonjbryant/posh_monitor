@@ -1,12 +1,10 @@
 """Settings API routes."""
 
-import json
-from pathlib import Path
 
 from flask import Blueprint, jsonify, request
 
-from settings import get_settings, save_settings, RESTART_REQUIRED
 from config import DATA_DIR
+from settings import RESTART_REQUIRED, get_settings, save_settings
 
 settings_bp = Blueprint("settings", __name__)
 

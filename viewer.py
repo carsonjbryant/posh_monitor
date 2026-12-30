@@ -13,11 +13,10 @@ import argparse
 import logging
 import sys
 import time
-from pathlib import Path
 
-from flask import Flask, request, render_template, send_from_directory
+from flask import Flask, render_template, request, send_from_directory
 
-from config import DB_PATH, IMAGE_DIR, DATA_DIR
+from config import DATA_DIR, IMAGE_DIR
 from settings import get_settings
 from storage import init_db
 
@@ -55,8 +54,8 @@ def _log_timing(response):
 
 # ── Register blueprints ────────────────────────────────────────────────────────
 
-from routes.listings import listings_bp
 from routes.analytics import analytics_bp
+from routes.listings import listings_bp
 from routes.posh import posh_bp
 from routes.recommender import recommender_bp
 from routes.settings import settings_bp

@@ -53,8 +53,12 @@ def api_stats():
         interested = conn.execute(
             "SELECT COUNT(*) FROM listings WHERE interested = 1"
         ).fetchone()[0]
+        # Matches _listings_to_score's selection (finding 5.9): downvoted
+        # listings are never scored by normal runs, so counting them
+        # overstated the pending work shown in the badge.
         unscored = conn.execute(
-            "SELECT COUNT(*) FROM listings WHERE score IS NULL"
+            "SELECT COUNT(*) FROM listings "
+            "WHERE score IS NULL AND (downvoted IS NULL OR downvoted = 0)"
         ).fetchone()[0]
         last_run = conn.execute(
             "SELECT COALESCE(finished_at, started_at) AS finished_at, status FROM scrape_runs ORDER BY id DESC LIMIT 1"

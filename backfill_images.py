@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import logging
 import re
+
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
@@ -67,7 +68,7 @@ def extract_title(soup: BeautifulSoup) -> str | None:
     # Strategy 1: <h1> with a title class
     for candidate in [
         soup.find("h1"),
-        soup.find(class_=re.compile(r"title", re.I)),
+        soup.find(class_=re.compile(r"title", re.IGNORECASE)),
         soup.find("meta", {"property": "og:title"}),
     ]:
         if candidate is None:

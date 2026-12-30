@@ -13,6 +13,7 @@ per call via get_settings().
 
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -105,3 +106,20 @@ def test_bayes_ttl_is_read_per_call(clean_bayes_cache, settings_override):
 
     # And the old module-level snapshot is gone
     assert not hasattr(analytics_routes, "_BAYES_CACHE_TTL")
+
+
+# ── 5.9: unscored stat excludes downvoted listings ─────────────────────────
+
+def test_unscored_stat_excludes_downvoted(client):
+    """Downvoted listings are never scored by normal runs, so they must not
+    inflate the pending-work badge (finding 5.9)."""
+    now = datetime.now(UTC).isoformat()
+    with viewer_shared._connect() as conn:
+        conn.execute(
+            "INSERT INTO listings (listing_id, scraped_at, first_seen_at) "
+            "VALUES ('u1', ?, ?)", (now, now))
+        conn.execute(
+            "INSERT INTO listings (listing_id, downvoted, scraped_at, first_seen_at) "
+            "VALUES ('u2', 1, ?, ?)", (now, now))
+    stats = client.get("/api/stats").get_json()
+    assert stats["unscored"] == 1  # u1 counts; u2 (downvoted) does not

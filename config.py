@@ -68,3 +68,9 @@ RECOMMEND_THRESHOLD = 7
 # Ollama API timeouts (seconds) — increase if your model is slow, decrease to fail fast
 TASTE_PROFILE_TIMEOUT_S = 600
 SCORING_TIMEOUT_S       = 60
+
+# ── Debug ─────────────────────────────────────────────────────────────────────
+# Write data/debug_html.html after every successful scrape (finding 5.10).
+# Off by default: the dump is only useful while debugging the parser or the
+# scrape itself, and overwriting it every cycle hid older copies.
+DEBUG_ARTIFACTS = False

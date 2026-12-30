@@ -58,8 +58,7 @@ def bayesian_blocks(t):
         for i in range(K + 1):
             c = K + 1 - i                # points in cells [i..K] (all weights 1)
             w = block_length[i] - bk1    # width of the candidate block
-            if w < 1e-10:
-                w = 1e-10
+            w = max(w, 1e-10)
             v = c * (log(c) - log(w))
             if i:
                 v += best[i - 1]         # add cumulative best up to i-1

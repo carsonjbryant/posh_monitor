@@ -7,7 +7,8 @@ All parsing logic lives in parser.py.
 import logging
 import random
 
-from playwright.async_api import async_playwright, TimeoutError as PWTimeout
+from playwright.async_api import TimeoutError as PWTimeout
+from playwright.async_api import async_playwright
 
 from browser import launch_stealth
 from config import DATA_DIR
@@ -96,10 +97,13 @@ async def fetch_search_html() -> str | None:
 
         await browser.close()
 
-        # DEBUG save HTML
-        debug_html_path = DATA_DIR / "debug_html.html"
-        with open(debug_html_path, "w", encoding="utf-8") as f:
-            f.write(html)
-        log.info("Wrote scraped HTML to %s", debug_html_path)
+        # DEBUG save HTML — gated per finding 5.10: off by default, since
+        # overwriting the dump every cycle only matters while debugging the
+        # parser or the scrape itself (set DEBUG_ARTIFACTS=true to enable).
+        if cfg.get("DEBUG_ARTIFACTS"):
+            debug_html_path = DATA_DIR / "debug_html.html"
+            with open(debug_html_path, "w", encoding="utf-8") as f:
+                f.write(html)
+            log.info("Wrote scraped HTML to %s", debug_html_path)
 
         return html

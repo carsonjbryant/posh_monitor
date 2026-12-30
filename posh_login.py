@@ -13,8 +13,9 @@ Re-run this script whenever the session expires (typically every few weeks).
 
 import asyncio
 import json
-from pathlib import Path
+
 from playwright.async_api import async_playwright
+
 from config import DATA_DIR
 
 SESSION_FILE = DATA_DIR / "posh_session.json"

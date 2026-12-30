@@ -4,9 +4,8 @@ import asyncio
 import json
 import random
 import threading
-from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 
 from viewer_shared import SESSION_FILE, _connect
 
@@ -91,7 +90,8 @@ async def _playwright_save(post_url: str) -> dict:
     Open the listing page with the saved session and click the like button.
     Returns a result dict with ok / status / message keys.
     """
-    from playwright.async_api import async_playwright, TimeoutError as PWTimeout
+    from playwright.async_api import TimeoutError as PWTimeout
+    from playwright.async_api import async_playwright
 
     from browser import launch_stealth  # lazy: keep the viewer's startup light
 

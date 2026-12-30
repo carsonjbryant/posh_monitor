@@ -11,6 +11,12 @@ recommender_bp = Blueprint("recommender", __name__)
 # Upper bound for the per-run scoring limit (finding 2.7).
 MAX_SCORE_LIMIT = 500
 
+# Guards the check-and-claim of the running flag (finding 5.7): the old code
+# checked _recommender_state["running"] in the request handler and set it in
+# a background thread, so two simultaneous requests could both pass the
+# check and start two runs.
+_state_lock = threading.Lock()
+
 
 @recommender_bp.route("/api/recommend", methods=["POST"])
 def api_recommend():
@@ -18,9 +24,6 @@ def api_recommend():
     Kick off the recommender in a background thread.
     Returns immediately — poll /api/recommend/status for progress.
     """
-    if _recommender_state["running"]:
-        return jsonify({"ok": False, "error": "Recommender is already running."}), 409
-
     force   = request.get_json(silent=True, force=True) or {}
     force_p = bool(force.get("force_profile", False))
     limit   = force.get("limit", None)
@@ -34,12 +37,19 @@ def api_recommend():
             return jsonify({"ok": False, "error": "limit must be a whole number."}), 400
         limit = max(1, min(MAX_SCORE_LIMIT, limit))
 
-    def _run():
-        from recommender import run_recommender
+    # Claim the run slot atomically (finding 5.7): running=True is set before
+    # responding, so a second request can never slip between the check and
+    # the thread starting. Invalid input above is rejected without claiming.
+    with _state_lock:
+        if _recommender_state["running"]:
+            return jsonify({"ok": False, "error": "Recommender is already running."}), 409
         _recommender_state.update({
             "running": True, "progress": 0, "total": 0,
             "status": "running", "message": "Building taste profile…",
         })
+
+    def _run():
+        from recommender import run_recommender
         try:
             def _progress(phase, current, total):
                 # The phase comes from the callback, not from guessing with

@@ -27,17 +27,18 @@ import argparse
 import base64
 import json
 import logging
+import math
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO
-from pathlib import Path
 
 import ollama
 from PIL import Image
 
 from config import DATA_DIR, IMAGE_DIR  # paths are not user-configurable
 from settings import get_settings
-from storage import connect as _connect, init_db
+from storage import connect as _connect
+from storage import init_db
 
 log = logging.getLogger(__name__)
 log.addHandler(logging.NullHandler())
@@ -48,11 +49,22 @@ def _unload_model(cfg: dict) -> None:
     """Unload the Ollama model to free memory after scoring completes.
 
     Sends a generate request with keep_alive="0s", which unloads the model
-    immediately after completing (effectively unloading it).
+    immediately after completing (effectively unloading it). When the model
+    is not loaded the request is skipped entirely, so calling this on paths
+    that never touched Ollama (finding 5.5) costs nothing.
     """
+    model = cfg["OLLAMA_MODEL"]
     try:
+        raw = ollama.ps()
+        models = (raw.get("models") or []) if isinstance(raw, dict) else (raw or [])
+        loaded = any(
+            m.get("name") == model or m.get("model") == model for m in models
+        )
+        if not loaded:
+            log.debug("Model %s not loaded — nothing to unload", model)
+            return
         ollama.generate(
-            model=cfg["OLLAMA_MODEL"],
+            model=model,
             prompt="_unload_",  # Placeholder prompt (ignored when keep_alive=0)
             stream=False,
             keep_alive="0s",
@@ -71,8 +83,7 @@ def _strip_json_fences(raw: str) -> str:
     raw = raw.strip()
     if raw.startswith("```"):
         raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
+        raw = raw.removeprefix("json")
     return raw.strip()
 
 
@@ -147,13 +158,19 @@ Use both sets to build an accurate taste profile JSON.\n\n"""
 
 
 def _saved_listings_for_profile() -> list[dict]:
-    """Fetch all saved listings with title, price, size, NWT flag, and image."""
+    """Fetch all saved listings with title, price, size, NWT flag, and image.
+
+    A listing that is both saved and downvoted belongs to the DOWNVOTED set
+    only (finding 5.8: downvote wins) — feeding it to both sets sent the LLM
+    contradictory signal.
+    """
     with _connect() as conn:
         rows = conn.execute(
             """
             SELECT listing_id, title, price, size, is_nwt, local_image, notes, description
               FROM listings
              WHERE interested = 1
+               AND (downvoted IS NULL OR downvoted = 0)
              ORDER BY scraped_at DESC
             """
         ).fetchall()
@@ -324,7 +341,7 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> tuple[dict, st
     # Cache to disk with metadata
     cache_obj = {
         "_meta": {
-            "generated_at":       datetime.now(timezone.utc).isoformat(),
+            "generated_at":       datetime.now(UTC).isoformat(),
             "saved_count":        len(saved),
             "downvoted_count":    len(downvoted),
             "saved_notes_count":  len([s for s in saved if s.get("notes")]),
@@ -501,7 +518,16 @@ def score_listings(
 
                 result = json.loads(raw)
                 score  = float(result["score"])
-                reason = str(result.get("reason", ""))
+                # LLM output hardening (finding 5.6): clamp into the 0-10
+                # range the rest of the app assumes — a raw 42 used to
+                # create histogram buckets outside the 0-10 labels.
+                # NaN/Infinity (which json.loads accepts) count as malformed
+                # output and skip like bad JSON.
+                if math.isnan(score) or math.isinf(score):
+                    raise ValueError(f"non-finite score: {score}")
+                score = max(0.0, min(10.0, score))
+                # reason=null used to store the literal string "None"
+                reason = str(result.get("reason") or "")
 
             except json.JSONDecodeError as exc:
                 log.warning("Invalid JSON for listing %s: %s", item["listing_id"], exc)
@@ -582,18 +608,22 @@ def run_recommender(
     scoring_cb = _phase_cb("scoring") if progress_cb else None
 
     profile, build_error = build_taste_profile(force=force_profile, progress_cb=profile_cb)
-    if not profile:
-        return {
-            "ok": False,
-            "error": build_error or "Could not build taste profile — do you have saved listings?",
-        }
 
-    scored, skipped = score_listings(
-        profile, limit=limit, progress_cb=scoring_cb,
-        rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
-    )
-
+    # Finding 5.5: the model must be unloaded on every exit path. Previously
+    # the early return below and any exception from score_listings skipped
+    # the unload, leaving the model loaded after a failed run.
     try:
+        if not profile:
+            return {
+                "ok": False,
+                "error": build_error or "Could not build taste profile — do you have saved listings?",
+            }
+
+        scored, skipped = score_listings(
+            profile, limit=limit, progress_cb=scoring_cb,
+            rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
+        )
+
         return {
             "ok":      True,
             "scored":  scored,
@@ -601,7 +631,7 @@ def run_recommender(
             "profile": profile,
         }
     finally:
-        # Always unload the model after scoring completes
+        # _unload_model is a no-op when the model was never loaded
         _unload_model(cfg)
 
 
@@ -657,6 +687,9 @@ def main() -> None:
             print(json.dumps(profile, indent=2, ensure_ascii=False))
         else:
             print(f"Failed to build profile: {error or 'unknown reason'}")
+        # Finding 5.5: --profile-only talks to Ollama but never unloaded the
+        # model afterwards.
+        _unload_model(get_settings())
     else:
         result = run_recommender(
             force_profile=args.force_profile,

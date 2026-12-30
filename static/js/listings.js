@@ -30,8 +30,6 @@ function buildCard(item, i) {
   el.dataset.id = item.listing_id;
   el.style.animationDelay = `${Math.min(i * 0.04, 0.6)}s`;
 
-  if (i === 0) console.log('[POSH] First listing raw data:', item);
-
   // Escape listing_id for its one remaining HTML-attribute use (the
   // deep-link href below). Click wiring no longer pastes the id into code:
   // the delegated grid listeners at the bottom of this file read the raw

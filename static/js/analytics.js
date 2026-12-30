@@ -187,7 +187,7 @@ function renderScoreHist(hist, b) {
   const c      = _chartDefaults();
   const labels = ['0','1','2','3','4','5','6','7','8','9','10'];
   const data   = labels.map(l => hist[l] || 0);
-  const colors = labels.map(l => parseInt(l) >= 7 ? c.gold : c.rule);
+  const colors = labels.map(l => parseInt(l) >= RECOMMEND_THRESHOLD ? c.gold : c.rule);
 
   document.getElementById('an-score-sub').textContent =
     `${b.scored} scored listings`;

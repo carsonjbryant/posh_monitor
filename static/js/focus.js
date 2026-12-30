@@ -206,7 +206,7 @@ function openInFocus(id) {
     // Deep links can point at listings outside the loaded/filtered pages —
     // say so instead of silently doing nothing (finding 2.5).
     toast('Listing not in the current results — it may be on a later page or filtered out', 'warn', 6000);
-    return;
+    return false;  // caller keeps the deep-link URL so the id can be retried
   }
   // If already in focus mode just jump to it, otherwise switch modes
   if (isFocusMode) {
@@ -221,6 +221,7 @@ function openInFocus(id) {
   } else {
     toggleMode(idx);
   }
+  return true;
 }
 
 // ══════════════════════════════════════════════════════════════════

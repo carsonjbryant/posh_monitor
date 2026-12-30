@@ -67,9 +67,12 @@ function handleUrlParams() {
   const listingId = params.get('listing');
   const mode      = params.get('mode');
   if (listingId && mode === 'focus') {
-    // Remove params from URL bar without reloading (keeps it clean)
-    window.history.replaceState({}, '', '/');
-    openInFocus(listingId);
+    // Clean the URL only when the listing actually opened — on a miss the
+    // address bar keeps the id so it can be copied and retried once the
+    // listing is loaded (openInFocus shows the explanatory toast).
+    if (openInFocus(listingId)) {
+      window.history.replaceState({}, '', '/');
+    }
   }
 }
 

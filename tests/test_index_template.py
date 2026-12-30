@@ -43,3 +43,11 @@ def test_threshold_override_reaches_template(client, tmp_path, monkeypatch):
     monkeypatch.setattr(settings_mod, "_SETTINGS_FILE", settings_file)
     html = client.get("/").get_data(as_text=True)
     assert "const RECOMMEND_THRESHOLD = 6;" in html
+
+
+def test_favicon_is_declared_and_served(client):
+    html = client.get("/").get_data(as_text=True)
+    assert '/static/favicon.svg' in html
+    r = client.get("/static/favicon.svg")
+    assert r.status_code == 200
+    assert r.data.startswith(b"<svg")

@@ -1,6 +1,6 @@
 # Review Findings & Fix Proposal
 
-> **Status:** Phase 1 (1.1–1.3), all of Phase 2, all of Phase 3, and Phase 6 (6.1, 6.2) implemented 2026-12-29 on branch `review` (thirteen fix commits; test suite grown 22 → 60). Phases 4–5: proposal only — Phase 2 and Phase 3 claims were re-verified against current HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited; evidence per item).
+> **Status:** All phases implemented 2026-12-29–30 on branch `review` (test suite grown 22 → 76); the only deliberate holdout is the BLE001 bare-except tightening deferred under 5.11. Phase 2/3 claims were re-verified against HEAD on 2026-12-29 (six Phase 2 items reproduced at runtime; all fourteen Phase 3 items re-audited); Phase 4/5 were re-audited the same day before implementation.
 > **Baseline:** branch `review` cut from `main` @ `6b94d47` ("docs: add CHANGELOG.md with 1.0.0 and 1.1.0 entries").
 > **Review scope:** full stack (47 tracked files, ~3,700 LOC Python + ~2,600 LOC frontend + docs), 2026-12-29.
 > **Evidence key:** ✅ = runtime-proven against scratch DB copies / live processes · 👁 = code-read finding · 📚 = docs audit (claims re-verified against code).
@@ -361,7 +361,42 @@ cleanup ran in the recorded order):
 - **5.8** Downvoted + interested can both be 1 (frontend toggles are independent) → the same listing lands in *both* LIKED and DOWNVOTED taste-profile sets — contradictory signal to the LLM. Decide precedence (e.g. downvote wins) in `build_taste_profile` or block the toggles in the UI.
 - **5.9** `unscored` stat counts downvoted listings, which normal runs never score — the Recommend badge overstates pending work. Exclude downvoted from the count.
 - **5.10** `scraper.py` writes `data/debug_html.html` unconditionally on every successful run — gate behind a debug flag or remove.
-- **5.11** Ruff leftovers: 7× unused imports (F401), 5× no-newline-at-EOF (W292), E701/E721/PIE790 — all mechanical. (`ruff` + `pytest` were installed into `.venv` for this review; they're self-ignored via `.venv/.gitignore`.)
+- **5.11** Ruff leftovers: 7× unused imports (F401), 5× no-newline-at-EOF (W292), E701/E721/PIE790 — all mechanical. (`ruff` + `pytest` were installed into `.venv` for this review; they're self-ignored via `.venv/.gitignore`.) **Update 2026-12-30:** implemented — mechanical auto-fixes only, 42 → 13 remaining. The breakdown above was already stale (the rewrites absorbed W292/E701/E721/PIE790); the re-audit found I001×11, F401×11, BLE001×10, UP017×4 plus singletons. The remaining 13 are judgment calls (BLE001×10 + ASYNC230/LOG015/TRY401), deliberately deferred to a separate pass. See the note below.
+
+**Implemented 2026-12-30** (all remaining items; suite 63 → 76):
+
+- **JS batch** (5.1–5.3): removed the `[POSH]` debug log from `buildCard`
+  (the click tour confirmed it fired on every render); deleted the dead
+  `for (const curve of [])` loop and both branches' vestigial `xCeil`
+  computations in `renderPriceHist` (the curve-based assignment further
+  down overwrites them unconditionally); the `mouseleave` handler is now a
+  stored, removable reference cleaned up in `_destroyChart` alongside
+  `mousemove`.
+- **Python behavior batch** (5.5–5.9): `_unload_model` now runs on every
+  exit path of `run_recommender` (single `try/finally`) and of the CLI
+  `--profile-only` build; it also checks `ollama.ps()` first, so calling it
+  when the model was never loaded is a free no-op instead of a
+  load-just-to-unload cycle. Scores are clamped to [0, 10] (plain clamp per
+  decision), NaN/Infinity skip like malformed JSON, and `reason: null`
+  stores `""` instead of the literal `"None"`. Downvote wins for
+  doubly-flagged listings (they leave the LIKED set at the SQL level).
+  The `unscored` stat now excludes downvoted listings, matching
+  `_listings_to_score`'s selection. The recommender route claims
+  `running` atomically under a lock before responding, closing the
+  check-then-act race.
+- **Chores** (5.10–5.11): `debug_html.html` writes are gated behind
+  `DEBUG_ARTIFACTS` (default `False`, registered in `settings.py` so
+  settings.json overrides work); the existing artifact was deleted. Ruff
+  mechanical auto-fixes applied (42 → 13). One incident worth recording:
+  F401 stripped `viewer_shared.py`'s deliberate `_connect` re-export alias,
+  breaking five importing modules (caught by the suite's collection phase);
+  restored with an explanatory `# noqa: F401`. Lesson: never blind-auto-fix
+  modules that re-export for other modules.
+- **Tests** (+13): `tests/test_score_guard.py` (clamp parametrization, NaN
+  skip, null-reason coercion, doubly-flagged set exclusion),
+  `tests/test_recommender_state.py` (unload on early-return / success / CLI
+  paths, atomic-claim 409), and an unscored-stat exclusion test in
+  `tests/test_analytics_config.py`.
 
 ---
 

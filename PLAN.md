@@ -267,6 +267,33 @@ commit as planned):**
   rendering incl. an override, vendored file actually served, no external
   script tags). Suite 60 → 63.
 
+**4.2 / Option B implemented 2026-12-29 (its own commit, as planned):**
+
+- Scope confirmed by reading: only `buildCard`'s five interpolated
+  handlers embedded data. The ~15 inline `onclick`s in `index.html` are
+  constant calls (no data interpolation) and were deliberately left
+  alone; the focus-image anchor's modifier pattern (`index.html:162-163`)
+  calls a constant `focusOpen()` — also out of scope.
+- Bubbling check (precondition 1): the action buttons and textarea are
+  *siblings* of the image anchor, not children — button clicks never
+  reached the anchor's `openInFocus` handler, so delegation changes no
+  overlap semantics. The anchor's own ctrl/meta + non-left-button
+  passthrough was the only behavior to mirror.
+- Template: handlers replaced with `data-action` / `data-focus-link` /
+  `data-note` attributes; `esc()` still guards the one remaining HTML
+  context (the deep-link href); the misleading comment claiming esc()
+  was safe "in JS strings" is corrected.
+- Two listeners on the stable `#grid` container, registered once at
+  module load (precondition 2 — `renderGrid` only replaces the
+  container's contents); passthrough mirrored with `preventDefault()`
+  (precondition 3). Handlers now receive the raw id from
+  `card.dataset.id` — identical to before for hex ids, strictly more
+  correct for the `fetch`/`find` calls they feed.
+- Verified: `node --check` clean (it caught one stray brace introduced
+  mid-edit), zero `onclick=`/`onchange=` left in `listings.js`, suite
+  63/63. **The manual click tour (worktree recipe above) is the
+  remaining Phase 4 verification step.**
+
 ---
 
 ## Phase 5 — Smells & leftovers (mechanical)

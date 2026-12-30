@@ -1,13 +1,34 @@
 """Tests for settings.py — cross-process config sync."""
 
 import json
-import tempfile
+import sys
 from pathlib import Path
 
-import sys
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from settings import get_settings, save_settings, needs_restart, RESTART_REQUIRED, _load_overrides, _SETTINGS_FILE
+import settings as settings_mod
+from settings import (
+    RESTART_REQUIRED,
+    _load_overrides,
+    get_settings,
+    needs_restart,
+    save_settings,
+)
+
+
+@pytest.fixture()
+def isolated_settings(tmp_path, monkeypatch):
+    """Point the settings module at a temp file for the duration of a test.
+
+    Without this, the save/load tests write to — and delete — the real
+    data/settings.json, destroying a user's actual overrides on any test
+    run (review finding 3.12).
+    """
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(settings_mod, "_SETTINGS_FILE", path)
+    return path
 
 
 def test_get_settings_returns_defaults():
@@ -29,54 +50,42 @@ def test_get_settings_includes_derived_paths():
     assert "USER_AGENT" in settings
 
 
-def test_save_settings_persists_overrides():
+def test_save_settings_persists_overrides(isolated_settings):
     """save_settings() writes overrides to settings.json."""
-    # Save a test override
     merged = save_settings({"SCROLL_ITERATIONS": 15})
     assert merged["SCROLL_ITERATIONS"] == 15
 
-    # Verify file exists and contains the override
-    assert _SETTINGS_FILE.exists()
-    data = json.loads(_SETTINGS_FILE.read_text())
+    # Verify the (temp) file exists and contains the override
+    assert isolated_settings.exists()
+    data = json.loads(isolated_settings.read_text())
     assert data["SCROLL_ITERATIONS"] == 15
 
-    # Clean up
-    _SETTINGS_FILE.unlink()
 
-
-def test_save_settings_merges_with_existing():
+def test_save_settings_merges_with_existing(isolated_settings):
     """save_settings() merges with existing overrides, doesn't overwrite unrelated keys."""
-    # Save first override
     save_settings({"SCROLL_ITERATIONS": 15})
-    # Save second override
     merged = save_settings({"SCROLL_PAUSE_MS": 3000})
 
     assert merged["SCROLL_ITERATIONS"] == 15
     assert merged["SCROLL_PAUSE_MS"] == 3000
 
-    # Clean up
-    _SETTINGS_FILE.unlink()
 
-
-def test_load_overrides_returns_empty_when_file_missing():
+def test_load_overrides_returns_empty_when_file_missing(isolated_settings):
     """_load_overrides() returns {} when settings.json doesn't exist."""
-    if _SETTINGS_FILE.exists():
-        _SETTINGS_FILE.unlink()
+    assert not isolated_settings.exists()
     assert _load_overrides() == {}
 
 
-def test_load_overrides_returns_empty_on_corrupt_json():
+def test_load_overrides_returns_empty_on_corrupt_json(isolated_settings):
     """_load_overrides() returns {} when settings.json is corrupt."""
-    _SETTINGS_FILE.write_text("not valid json", encoding="utf-8")
+    isolated_settings.write_text("not valid json", encoding="utf-8")
     assert _load_overrides() == {}
-    _SETTINGS_FILE.unlink()
 
 
-def test_load_overrides_returns_empty_on_non_dict():
+def test_load_overrides_returns_empty_on_non_dict(isolated_settings):
     """_load_overrides() returns {} when settings.json is not a dict."""
-    _SETTINGS_FILE.write_text('["list", "not", "dict"]', encoding="utf-8")
+    isolated_settings.write_text('["list", "not", "dict"]', encoding="utf-8")
     assert _load_overrides() == {}
-    _SETTINGS_FILE.unlink()
 
 
 def test_needs_restart_returns_true_for_restart_keys():
@@ -94,17 +103,3 @@ def test_needs_restart_returns_false_for_non_restart_keys():
 def test_restart_required_includes_jitter():
     """JITTER_SECONDS should be in RESTART_REQUIRED (scheduler-only setting)."""
     assert "JITTER_SECONDS" in RESTART_REQUIRED
-
-
-if __name__ == "__main__":
-    test_get_settings_returns_defaults()
-    test_get_settings_includes_derived_paths()
-    test_save_settings_persists_overrides()
-    test_save_settings_merges_with_existing()
-    test_load_overrides_returns_empty_when_file_missing()
-    test_load_overrides_returns_empty_on_corrupt_json()
-    test_load_overrides_returns_empty_on_non_dict()
-    test_needs_restart_returns_true_for_restart_keys()
-    test_needs_restart_returns_false_for_non_restart_keys()
-    test_restart_required_includes_jitter()
-    print("All tests passed!")

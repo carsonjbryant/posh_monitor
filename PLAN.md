@@ -244,6 +244,37 @@ cycle. Isolation instead:
    because `data/` holds the copied DB). The order matters: a recursive
    removal that follows the junction would take the real images with it.
 
+**Safety-review refinements (added 2026-12-29 after re-reviewing the
+recipe against the running server):**
+
+- **Port check before launch**: confirm 5001 is free (`netstat -ano |
+  findstr :5001`). If something holds it, Flask exits on bind failure —
+  harmless, but confusing without checking.
+- **Cleanup process identification**: stop the tour server by matching
+  `poshmark_tour` in its command line — never by generic `python.exe`
+  name. The long-running main.py/viewer.py must stay untouched (the
+  never-kill rule applies to cleanup too).
+- **Skip ✦ Recommend during the tour.** Code-verified harmless, but
+  pointless: no viewer-side code writes `IMAGE_DIR` (viewer.py serves it
+  read-only; `recommender.py:103-112` reads images into an in-memory
+  buffer for the Ollama vision call; the only image writer is
+  `storage._download_image`, reachable only from scraper/backfill paths).
+  The real costs are sharing the local Ollama model with any concurrent
+  main-viewer run and scoring all ~3,174 copied listings — minutes to
+  hours of work a click tour doesn't need.
+- **Paranoia check at cleanup**: count image files in the real
+  `data/images` before and after teardown (`ls data/images | wc -l`) —
+  one command proving the junction teardown never touched the real
+  library. This covers the one unverified edge: git's exact Windows
+  behavior on reparse points during recursive removal, which is why the
+  junction-first order in step 7 is the primary defense, not a
+  belt-and-braces one.
+- Also verified during the review: the Save button's session check
+  (`routes/posh.py:37-38`) returns **before** any Playwright launch, so a
+  session-less tour never spawns a browser either. Mid-scrape setup is
+  fine — WAL readers never block writers, and the backup API tolerates
+  concurrent commits (the snapshot is consistent regardless).
+
 **Implemented 2026-12-29 (4.1, 4.3, 4.4, 4.5 — 4.2/B deferred to its own
 commit as planned):**
 
@@ -293,6 +324,28 @@ commit as planned):**
   mid-edit), zero `onclick=`/`onchange=` left in `listings.js`, suite
   63/63. **The manual click tour (worktree recipe above) is the
   remaining Phase 4 verification step.**
+
+**Click tour executed and passed 2026-12-30** (worktree recipe above;
+cleanup ran in the recorded order):
+
+- Manual tour: checklist passed, including the 4.4 allowlist toast on
+  the three "POSH MARKETS" App Store redirect rows and the deep-link
+  URL cleanup (params consumed, address bar tidied — intentional,
+  `app.js:69-72`).
+- Headless console/network replay (Playwright): 0 uncaught JS errors,
+  0 failed requests, 0 responses ≥ 400; pagination 200 → 400 cards;
+  mark-seen, notes, and deep-link focus paths all worked; vendored
+  Chart.js rendered 4 charts with zero cdnjs requests.
+- Server-side: 930 × 200 and 1,512 × 304, zero tracebacks; the only
+  non-2xx/304 response of the session was one automatic
+  `favicon.ico` 404 — cosmetic; the app defines no favicon (the main
+  viewer behaves the same).
+- Finding 5.1 empirically confirmed during the tour: the leftover
+  `[POSH]` debug `console.log` fires on every render. Phase 5 item,
+  left unfixed by design.
+- Teardown verified: junction-first removal left the real
+  `data/images` intact — 3,182 files before and after the recursive
+  worktree removal.
 
 ---
 

@@ -5,7 +5,7 @@ No browser or network I/O happens here — easy to unit-test independently.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from bs4 import BeautifulSoup
 
@@ -118,5 +118,5 @@ def _extract_tile(tile) -> dict | None:
         "post_url":       post_url,
         "image_url":      image_url,
         "description":    None,
-        "scraped_at":     datetime.now(timezone.utc).isoformat(),
+        "scraped_at":     datetime.now(UTC).isoformat(),
     }

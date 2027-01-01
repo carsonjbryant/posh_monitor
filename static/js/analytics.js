@@ -123,6 +123,10 @@ function _destroyChart(id) {
       c.removeEventListener('mousemove', c._priceHistHandler);
       c._priceHistHandler = null;
     }
+    if (c && c._priceHistLeaveHandler) {
+      c.removeEventListener('mouseleave', c._priceHistLeaveHandler);
+      c._priceHistLeaveHandler = null;
+    }
     const t = document.getElementById('price-hist-tooltip');
     if (t) t.style.display = 'none';
   }
@@ -187,7 +191,7 @@ function renderScoreHist(hist, b) {
   const c      = _chartDefaults();
   const labels = ['0','1','2','3','4','5','6','7','8','9','10'];
   const data   = labels.map(l => hist[l] || 0);
-  const colors = labels.map(l => parseInt(l) >= 7 ? c.gold : c.rule);
+  const colors = labels.map(l => parseInt(l) >= RECOMMEND_THRESHOLD ? c.gold : c.rule);
 
   document.getElementById('an-score-sub').textContent =
     `${b.scored} scored listings`;
@@ -380,7 +384,6 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
     // Bayesian Blocks: variable-width bins from Python
     histEntries = bayesBins;
     histMax = Math.max(...bayesBins.map(b => b.count), 1);
-    xCeil = OVERFLOW_CEILING;
     tickStep = 25;
   } else {
     // Fixed-width $10 bins
@@ -393,12 +396,8 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
     }
     histEntries = Object.entries(bins).map(([lo, count]) => ({ lo: parseInt(lo), hi: parseInt(lo) + BIN_WIDTH, count }));
     histMax = Math.max(...Object.values(bins), 1);
-    let xCeilRaw = OVERFLOW_CEILING;
-    for (const curve of []) {
-      const max = curve.data?.[curve.data.length - 1]?.x ?? OVERFLOW_CEILING;
-      xCeilRaw = Math.max(xCeilRaw, max);
-    }
-    xCeil = Math.min(Math.ceil(xCeilRaw / BIN_WIDTH) * BIN_WIDTH, OVERFLOW_CEILING);
+    // xCeil is computed below from the active KDE curves (finding 5.2:
+    // this branch's own computation was dead — overwritten unconditionally).
     tickStep = BIN_WIDTH;
   }
 
@@ -563,8 +562,10 @@ function renderPriceHist(buckets, values, overflowCount, b, bayesBins) {
     _priceHistTooltip.style.top = ty + 'px';
   }
   _priceHistCanvas.addEventListener('mousemove', _priceHistMouseMove);
-  _priceHistCanvas.addEventListener('mouseleave', () => { _priceHistTooltip.style.display = 'none'; });
+  const priceHistMouseLeave = () => { _priceHistTooltip.style.display = 'none'; };
+  _priceHistCanvas.addEventListener('mouseleave', priceHistMouseLeave);
   _priceHistCanvas._priceHistHandler = _priceHistMouseMove;
+  _priceHistCanvas._priceHistLeaveHandler = priceHistMouseLeave;
 }
 
 // ── Cumulative growth ─────────────────────────────────────────────

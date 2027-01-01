@@ -8,8 +8,8 @@ import sqlite3
 import urllib.request
 from pathlib import Path
 
-from settings import get_settings
 from config import DB_PATH, IMAGE_DIR  # paths are not user-configurable
+from settings import get_settings
 
 log = logging.getLogger(__name__)
 
@@ -49,33 +49,75 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
 
 # ── Public API ─────────────────────────────────────────────────────────────────
 
+def connect() -> sqlite3.Connection:
+    """Open a connection to the listings database — the app's single
+    source of DB connectivity (finding 3.9).
+
+    Every module (storage, recommender, viewer_shared, backfill_images)
+    uses this helper so the Row factory, WAL mode, and busy timeout are
+    uniform. Reads storage.DB_PATH at call time; tests patch it there.
+    """
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    # WAL mode: readers don't block the writer and vice versa.
+    conn.execute("PRAGMA journal_mode=WAL")
+    # Wait up to 15s for a locked database before raising 'database is
+    # locked'. Write transactions are kept short (finding 2.2), so this
+    # is headroom for unexpected contention, not a crutch.
+    conn.execute("PRAGMA busy_timeout = 15000")
+    return conn
+
+
 def init_db() -> None:
-    """Create tables if they don't already exist."""
-    with _connect() as conn:
+    """Create tables and guarantee the full listings schema.
+
+    Single migration authority: every entry point (main.py, viewer.py, the
+    recommender CLI, the backfill CLI) must call this before querying or
+    writing listings — no other module should guarantee schema itself.
+    """
+    with connect() as conn:
         conn.execute(_CREATE_LISTINGS_SQL)
         conn.execute(_CREATE_RUNS_SQL)
-    _ensure_backfill_columns()
+    _ensure_listings_columns()
     log.info("Database ready at %s", DB_PATH)
 
 
-def _ensure_backfill_columns() -> None:
-    """Add backfill columns to listings table if they don't already exist."""
-    with _connect() as conn:
+def _ensure_listings_columns() -> None:
+    """Add optional columns to the listings table if they don't already exist.
+
+    Covers every column beyond the base CREATE statement: the review
+    columns (viewer), the score columns (recommender), and
+    backfill_attempts.
+    """
+    optional_columns = {
+        "backfill_attempts": "INTEGER DEFAULT 0",
+        "reviewed":          "INTEGER DEFAULT 0",
+        "interested":        "INTEGER DEFAULT 0",
+        "notes":             "TEXT DEFAULT ''",
+        "downvoted":         "INTEGER DEFAULT 0",
+        "description":       "TEXT DEFAULT NULL",
+        "score":             "REAL DEFAULT NULL",
+        "score_reason":      "TEXT DEFAULT NULL",
+    }
+    with connect() as conn:
         existing = {
             row[1]
             for row in conn.execute("PRAGMA table_info(listings)").fetchall()
         }
-        if "backfill_attempts" not in existing:
-            conn.execute(
-                "ALTER TABLE listings ADD COLUMN backfill_attempts INTEGER DEFAULT 0"
-            )
+        for name, definition in optional_columns.items():
+            if name not in existing:
+                conn.execute(
+                    f"ALTER TABLE listings ADD COLUMN {name} {definition}"
+                )
 
 
 def save_listings(listings: list[dict]) -> tuple[int, int]:
     """
     Persist a batch of parsed listing dicts.
 
-    - Inserts new listings; patches missing fields on existing ones.
+    - Inserts new listings; on duplicates, patches only image_url,
+      local_image, and description (title/price updates belong to
+      backfill_images.py, which reads the detail pages).
     - Downloads images only for truly new listings if DOWNLOAD_IMAGES is True.
 
     Returns (new_count, total_count).
@@ -85,8 +127,9 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
         log.info("No listings to save")
         return 0, 0
 
-    with _connect() as conn:
-        # Batch existence check — one query instead of N
+    # Batch existence check — one query instead of N (read-only; opens no
+    # write transaction).
+    with connect() as conn:
         all_ids = [item["listing_id"] for item in listings]
         existing_ids = {
             row[0] for row in conn.execute(
@@ -96,16 +139,23 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
             ).fetchall()
         }
 
+    # Image downloads run BEFORE the write transaction opens. Downloading
+    # inside the transaction (up to IMAGE_TIMEOUT_S per image) held a write
+    # lock across the whole batch, locking out viewer writes with
+    # "database is locked" (finding 2.2).
+    local_images: dict[str, str | None] = {}
+    if cfg["DOWNLOAD_IMAGES"]:
+        for item in listings:
+            if item["listing_id"] not in existing_ids and item.get("image_url"):
+                local_images[item["listing_id"]] = _download_image(
+                    item["listing_id"], item["image_url"]
+                )
+
+    # Single short write transaction — no network I/O inside.
+    with connect() as conn:
         new_count = 0
         for item in listings:
-            listing_id = item["listing_id"]
-            is_new = listing_id not in existing_ids
-
-            # Download image only for truly new listings
-            local_image = None
-            if cfg["DOWNLOAD_IMAGES"] and item.get("image_url") and is_new:
-                local_image = _download_image(listing_id, item["image_url"])
-
+            is_new = item["listing_id"] not in existing_ids
             conn.execute(
                 """
                 INSERT INTO listings
@@ -129,7 +179,7 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
                                     AND (listings.description IS NULL OR listings.description = '')
                                     THEN excluded.description ELSE listings.description END
                 """,
-                {**item, "local_image": local_image},
+                {**item, "local_image": local_images.get(item["listing_id"])},
             )
             if is_new:
                 new_count += 1
@@ -140,7 +190,7 @@ def save_listings(listings: list[dict]) -> tuple[int, int]:
 
 def start_run(started_at: str) -> int:
     """Insert a new scrape_runs row and return its id."""
-    with _connect() as conn:
+    with connect() as conn:
         cur = conn.execute(
             "INSERT INTO scrape_runs (started_at) VALUES (?)", (started_at,)
         )
@@ -150,7 +200,7 @@ def start_run(started_at: str) -> int:
 def finish_run(run_id: int, finished_at: str, new_listings: int,
                total_scraped: int, status: str = "ok") -> None:
     """Update a scrape_runs row when the run completes (or errors)."""
-    with _connect() as conn:
+    with connect() as conn:
         conn.execute(
             """
             UPDATE scrape_runs
@@ -166,19 +216,12 @@ def finish_run(run_id: int, finished_at: str, new_listings: int,
 
 def get_all_listing_ids() -> set[str]:
     """Return the set of every listing_id already stored (for quick lookups)."""
-    with _connect() as conn:
+    with connect() as conn:
         rows = conn.execute("SELECT listing_id FROM listings").fetchall()
     return {r[0] for r in rows}
 
 
 # ── Private helpers ────────────────────────────────────────────────────────────
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    # Enable WAL mode for better concurrent read performance
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
 
 
 
@@ -206,6 +249,6 @@ def _download_image(listing_id: str, url: str) -> str | None:
             dest.write_bytes(resp.read())
         log.debug("Downloaded image: %s", filename)
         return filename
-    except Exception as exc:
-        log.warning("Failed to download image for %s: %s", listing_id, exc)
+    except Exception as exc:  # noqa: BLE001 — per-image resilience: network, PIL, and disk failures skip one image, not the batch
+        log.warning("Failed to download image for %s [%s]: %s", listing_id, type(exc).__name__, exc)
         return None

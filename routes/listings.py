@@ -51,9 +51,12 @@ def api_listings():
         params.append(f"%{keyword}%")
 
     if since == "1d":
-        conditions.append("scraped_at >= datetime('now', '-1 day')")
+        # julianday() on both sides: scraped_at is stored as ISO-8601 with a
+        # 'T' separator and offset, which string-compares above SQLite's
+        # space-separated datetime() output on boundary days (finding 2.1).
+        conditions.append("julianday(scraped_at) >= julianday('now', '-1 day')")
     elif since == "7d":
-        conditions.append("scraped_at >= datetime('now', '-7 days')")
+        conditions.append("julianday(scraped_at) >= julianday('now', '-7 days')")
 
     # Sort order
     order_by = {

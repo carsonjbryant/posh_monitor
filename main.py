@@ -12,13 +12,14 @@ import asyncio
 import logging
 import signal
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-import storage
 import scheduler as sched
-from scraper import fetch_search_html
-from parser import parse_listings
+import storage
 from backfill_images import backfill as run_backfill
+from config import DATA_DIR
+from parser import parse_listings
+from scraper import fetch_search_html
 from settings import get_settings
 
 # ── Logging setup ──────────────────────────────────────────────────────────────
@@ -28,7 +29,7 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler("data/monitor.log", encoding="utf-8"),
+        logging.FileHandler(DATA_DIR / "monitor.log", encoding="utf-8"),
     ],
 )
 log = logging.getLogger("main")
@@ -59,7 +60,7 @@ def _install_signal_handlers() -> None:
 
 async def _run_scrape_async() -> None:
     """Single end-to-end scrape: fetch → parse → store."""
-    started_at = datetime.now(timezone.utc).isoformat()
+    started_at = datetime.now(UTC).isoformat()
     run_id = storage.start_run(started_at)
     log.info("═══ Scrape run #%d started at %s ═══", run_id, started_at)
 
@@ -95,11 +96,13 @@ async def _run_scrape_async() -> None:
         log.info("Starting post-scrape backfill (limit=%d) …", cfg["BACKFILL_LIMIT_PER_RUN"])
         try:
             await run_backfill(dry_run=False, limit=cfg["BACKFILL_LIMIT_PER_RUN"])
-        except Exception as backfill_exc:
-            log.warning("Backfill encountered an error (non-fatal): %s", backfill_exc)
+        except Exception:  # a backfill failure must never kill the scrape cycle
+            # exc_info keeps the traceback: a failure reaching here is systemic
+            # (browser launch, DB), not a per-listing hiccup.
+            log.warning("Backfill encountered an error (non-fatal)", exc_info=True)
 
-    except Exception as exc:
-        log.exception("Unexpected error during scrape run #%d: %s", run_id, exc)
+    except Exception:
+        log.exception("Unexpected error during scrape run #%d", run_id)
         storage.finish_run(run_id, _now(), 0, 0, status="error")
 
 
@@ -147,7 +150,7 @@ def main() -> None:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 if __name__ == "__main__":

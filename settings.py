@@ -12,31 +12,34 @@ Usage:
 """
 
 import json
-from pathlib import Path
+import logging
 
 from config import (
+    BACKFILL_LIMIT_PER_RUN,
+    BACKFILL_MAX_ATTEMPTS,
     BASE_DIR,
     DATA_DIR,
     DB_PATH,
+    DEBUG_ARTIFACTS,
+    DOWNLOAD_IMAGES,
+    HEADLESS,
     IMAGE_DIR,
-    SEARCH_URL,
+    IMAGE_TIMEOUT_S,
+    JITTER_SECONDS,
+    MAX_PROFILE_IMAGES,
+    OLLAMA_MODEL,
+    PAGE_LOAD_TIMEOUT,
+    RECOMMEND_THRESHOLD,
+    SCORING_TIMEOUT_S,
+    SCRAPE_INTERVAL_HOURS,
     SCROLL_ITERATIONS,
     SCROLL_PAUSE_MS,
-    PAGE_LOAD_TIMEOUT,
-    HEADLESS,
-    JITTER_SECONDS,
-    SCRAPE_INTERVAL_HOURS,
-    DOWNLOAD_IMAGES,
-    IMAGE_TIMEOUT_S,
-    USER_AGENT,
-    BACKFILL_LIMIT_PER_RUN,
-    BACKFILL_MAX_ATTEMPTS,
-    OLLAMA_MODEL,
-    MAX_PROFILE_IMAGES,
-    RECOMMEND_THRESHOLD,
+    SEARCH_URL,
     TASTE_PROFILE_TIMEOUT_S,
-    SCORING_TIMEOUT_S,
+    USER_AGENT,
 )
+
+log = logging.getLogger(__name__)
 
 _SETTINGS_FILE = DATA_DIR / "settings.json"
 
@@ -73,6 +76,8 @@ def _defaults() -> dict:
         "RECOMMEND_THRESHOLD": RECOMMEND_THRESHOLD,
         "TASTE_PROFILE_TIMEOUT_S": TASTE_PROFILE_TIMEOUT_S,
         "SCORING_TIMEOUT_S": SCORING_TIMEOUT_S,
+        # Debug
+        "DEBUG_ARTIFACTS": DEBUG_ARTIFACTS,
     }
 
 
@@ -90,10 +95,69 @@ def _load_overrides() -> dict:
         return {}
 
 
+def _coerce_value(value, default):
+    """Coerce one override to the default's type; raise ValueError/TypeError if impossible."""
+    if isinstance(default, bool):
+        # JSON has real booleans, but a hand-edited file may say "false" —
+        # a non-empty string would be truthy and silently enable the flag.
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.lower() in ("true", "false"):
+            return value.lower() == "true"
+        raise ValueError
+    if isinstance(default, int):
+        if isinstance(value, bool):
+            raise TypeError  # True is an int in Python, but clearly not the intent
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, str):
+            try:
+                return int(value)
+            except ValueError:
+                raise ValueError from None
+        raise ValueError
+    if isinstance(default, str):
+        if isinstance(value, str):
+            return value
+        raise ValueError
+    if isinstance(default, list):
+        # JITTER_SECONDS: exactly two numbers.
+        if (isinstance(value, list) and len(value) == 2
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)):
+            return list(value)
+        raise ValueError
+    raise ValueError  # unexpected default type — stay strict
+
+
+def _coerce_overrides(raw: dict, defaults: dict) -> dict:
+    """Validate overrides against defaults; unusable entries fall back with a warning.
+
+    The web UI already validates input (routes/settings.py); this is the
+    second line of defense for hand-edited settings.json files, which every
+    process reads directly. Unknown keys are ignored and bad values fall
+    back to the default — never a crash.
+    """
+    cleaned = {}
+    for key, value in raw.items():
+        if key not in defaults:
+            log.warning("Ignoring unknown setting %r in settings.json", key)
+            continue
+        try:
+            cleaned[key] = _coerce_value(value, defaults[key])
+        except (ValueError, TypeError):
+            log.warning(
+                "Invalid value for %r in settings.json (%r) — using default %r",
+                key, value, defaults[key],
+            )
+    return cleaned
+
+
 def get_settings() -> dict:
     """Return merged settings: defaults + user overrides."""
     defaults = _defaults()
-    overrides = _load_overrides()
+    overrides = _coerce_overrides(_load_overrides(), defaults)
     merged = {**defaults, **overrides}
 
     # Attach derived paths (always from config, never overridden)
@@ -112,7 +176,9 @@ def save_settings(updates: dict) -> dict:
     Only the keys present in `updates` are written to settings.json.
     Returns the full merged settings dict.
     """
-    overrides = _load_overrides()
+    # Clean whatever is already in the file so a bad hand-edited value
+    # self-heals on the next API save (it is dropped with a warning).
+    overrides = _coerce_overrides(_load_overrides(), _defaults())
     overrides.update(updates)
     _SETTINGS_FILE.write_text(
         json.dumps(overrides, indent=2, ensure_ascii=False), encoding="utf-8"

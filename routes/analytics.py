@@ -6,15 +6,16 @@ from threading import Lock
 from flask import Blueprint, jsonify, request
 
 from bayesian_blocks import bayesian_blocks_log_transform
+from settings import get_settings
 from viewer_shared import _connect
 
 analytics_bp = Blueprint("analytics", __name__)
 
 # ── Bayesian Blocks cache ──────────────────────────────────────────────────────
-# Price distribution changes slowly (new listings every 4h). Cache the adaptive
-# bins and recompute only after SCRAPE_INTERVAL_HOURS (default 4h) elapses.
-from config import SCRAPE_INTERVAL_HOURS
-_BAYES_CACHE_TTL = SCRAPE_INTERVAL_HOURS * 3600  # seconds
+# Price distribution changes slowly (new listings every scrape cycle). Cache
+# the adaptive bins and recompute only after SCRAPE_INTERVAL_HOURS elapses.
+# The TTL is read per call via get_settings() so settings.json overrides take
+# effect (finding 3.5 — a module-level import froze the config.py default).
 _bayes_cache = {"bins": None, "computed_at": 0.0}
 _bayes_lock = Lock()  # protect concurrent recomputation
 
@@ -24,9 +25,10 @@ def _get_cached_bayes_bins(prices: list[float]) -> list[float]:
 
     First call triggers computation (~1s); subsequent calls use cache.
     """
+    ttl = get_settings()["SCRAPE_INTERVAL_HOURS"] * 3600
     with _bayes_lock:
         now = time.time()
-        if _bayes_cache["bins"] is not None and (now - _bayes_cache["computed_at"] < _BAYES_CACHE_TTL):
+        if _bayes_cache["bins"] is not None and (now - _bayes_cache["computed_at"] < ttl):
             return _bayes_cache["bins"]
         # Recompute (first call or TTL expired)
         _bayes_cache["bins"] = bayesian_blocks_log_transform(prices)
@@ -39,7 +41,11 @@ def api_stats():
     with _connect() as conn:
         total     = conn.execute("SELECT COUNT(*) FROM listings").fetchone()[0]
         new_today = conn.execute(
-            "SELECT COUNT(*) FROM listings WHERE scraped_at >= datetime('now','-1 day')"
+            # julianday() on both sides — scraped_at is ISO-8601 with 'T'+offset;
+            # plain string comparison against datetime() miscounts boundary-day
+            # rows (finding 2.1, same fix as the 'since' filter in listings.py).
+            "SELECT COUNT(*) FROM listings "
+            "WHERE julianday(scraped_at) >= julianday('now','-1 day')"
         ).fetchone()[0]
         unreviewed = conn.execute(
             "SELECT COUNT(*) FROM listings WHERE reviewed = 0"
@@ -47,8 +53,12 @@ def api_stats():
         interested = conn.execute(
             "SELECT COUNT(*) FROM listings WHERE interested = 1"
         ).fetchone()[0]
+        # Matches _listings_to_score's selection (finding 5.9): downvoted
+        # listings are never scored by normal runs, so counting them
+        # overstated the pending work shown in the badge.
         unscored = conn.execute(
-            "SELECT COUNT(*) FROM listings WHERE score IS NULL"
+            "SELECT COUNT(*) FROM listings "
+            "WHERE score IS NULL AND (downvoted IS NULL OR downvoted = 0)"
         ).fetchone()[0]
         last_run = conn.execute(
             "SELECT COALESCE(finished_at, started_at) AS finished_at, status FROM scrape_runs ORDER BY id DESC LIMIT 1"
@@ -153,6 +163,9 @@ def api_analytics():
         runs = [dict(r) for r in reversed(run_rows)]  # chronological order
 
         # ── Summary breakdown ───────────────────────────────────────────────
+        # The "recommended" count uses the configured threshold, not a
+        # hardcoded 7 (finding 3.1 — the settings page lets users change it).
+        threshold = get_settings()["RECOMMEND_THRESHOLD"]
         breakdown = conn.execute("""
             SELECT
                 COUNT(*)                                    AS total,
@@ -161,13 +174,13 @@ def api_analytics():
                 SUM(CASE WHEN reviewed=1 THEN 1 ELSE 0 END)   AS reviewed,
                 SUM(CASE WHEN downvoted=1 THEN 1 ELSE 0 END)  AS downvoted,
                 SUM(CASE WHEN score IS NOT NULL THEN 1 ELSE 0 END) AS scored,
-                SUM(CASE WHEN score >= 7 THEN 1 ELSE 0 END)   AS recommended,
+                SUM(CASE WHEN score >= ? THEN 1 ELSE 0 END)   AS recommended,
                 ROUND(AVG(price), 2)                        AS avg_price,
                 MIN(price)                                  AS min_price,
                 MAX(price)                                  AS max_price,
                 ROUND(AVG(score), 2)                        AS avg_score
               FROM listings
-        """).fetchone()
+        """, (threshold,)).fetchone()
 
     return jsonify({
         "score_hist":   score_hist,

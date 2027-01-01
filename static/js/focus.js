@@ -32,8 +32,10 @@ function renderFocus() {
   const imgEl  = document.getElementById('focus-img');
   const linkEl = document.getElementById('focus-img-link');
   const phEl   = document.getElementById('focus-img-placeholder');
-  // Keep anchor href current so right-click / ctrl+click works
-  linkEl.href = item.post_url || '';
+  // Keep anchor href current so right-click / ctrl+click works. Only
+  // allowlisted Poshmark URLs are linkable; an unexpected post_url becomes a
+  // dead '#' link instead of an arbitrary destination (finding 4.4).
+  linkEl.href = safePoshUrl(item.post_url) || (item.post_url ? '#' : '');
   if (imgSrc) {
     imgEl.src             = imgSrc;
     imgEl.alt             = title;
@@ -124,7 +126,13 @@ async function focusOpen() {
   if (!item) return;
   const r    = await fetch(`/api/open/${item.listing_id}`, { method: 'POST' });
   const data = await r.json();
-  if (data.url) window.open(data.url, '_blank', 'noopener,noreferrer');
+  const safeUrl = safePoshUrl(data.url);
+  if (safeUrl) {
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
+  } else if (data.url) {
+    console.warn('Blocked non-Poshmark URL for listing', item.listing_id, data.url);
+    toast('Unexpected link format — only poshmark.com listing links open', 'warn');
+  }
 }
 
 async function focusToggleReviewed() {
@@ -194,7 +202,12 @@ function toggleMode(startIndex = 0) {
 function openInFocus(id) {
   // Find the listing's index in the current filtered set
   const idx = allListings.findIndex(l => l.listing_id === id);
-  if (idx === -1) return;
+  if (idx === -1) {
+    // Deep links can point at listings outside the loaded/filtered pages —
+    // say so instead of silently doing nothing (finding 2.5).
+    toast('Listing not in the current results — it may be on a later page or filtered out', 'warn', 6000);
+    return false;  // caller keeps the deep-link URL so the id can be retried
+  }
   // If already in focus mode just jump to it, otherwise switch modes
   if (isFocusMode) {
     focusIndex = idx;
@@ -208,6 +221,7 @@ function openInFocus(id) {
   } else {
     toggleMode(idx);
   }
+  return true;
 }
 
 // ══════════════════════════════════════════════════════════════════

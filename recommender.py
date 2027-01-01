@@ -5,8 +5,10 @@ Workflow:
   1. build_taste_profile()  — reads all saved (interested=1) listings from DB,
                                sends titles + images to the LLM, and caches a
                                structured taste profile to data/taste_profile.json
-  2. score_listings()       — scores every unreviewed, unscored listing against
-                               the taste profile; writes score + reason to DB
+  2. score_listings()       — scores unscored, non-downvoted listings against
+                               the taste profile (each listing is scored once);
+                               writes score + reason to DB. The --rescore-all
+                               and --rescore-downvoted flags re-score older ones.
 
 Both steps can be triggered:
   - From viewer.py via the /api/recommend route (button in UI)
@@ -25,43 +27,79 @@ import argparse
 import base64
 import json
 import logging
-import sqlite3
+import math
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO
-from pathlib import Path
 
 import ollama
 from PIL import Image
 
-from config import DB_PATH, DATA_DIR, IMAGE_DIR  # paths are not user-configurable
+from config import DATA_DIR, IMAGE_DIR  # paths are not user-configurable
 from settings import get_settings
+from storage import connect as _connect
+from storage import init_db
 
 log = logging.getLogger(__name__)
 log.addHandler(logging.NullHandler())
 
 # ── Configuration ──────────────────────────────────────────────────────────────
 
+def _model_field(entry, key):
+    """Read one field from a model entry — dict-style or attribute-style.
+
+    The ollama client's Model entries support both access styles, but test
+    fakes and older response shapes may only support one, so try the dict
+    path first and fall back to getattr.
+    """
+    if isinstance(entry, dict):
+        return entry.get(key)
+    return getattr(entry, key, None)
+
+
 def _unload_model(cfg: dict) -> None:
     """Unload the Ollama model to free memory after scoring completes.
 
     Sends a generate request with keep_alive="0s", which unloads the model
-    immediately after completing (effectively unloading it).
+    immediately after completing (effectively unloading it). When the model
+    is not loaded the request is skipped entirely, so calling this on paths
+    that never touched Ollama (finding 5.5) costs nothing.
     """
+    model = cfg["OLLAMA_MODEL"]
     try:
+        raw = ollama.ps()
+        # Return shape varies by ollama client version: newer ones return a
+        # typed object exposing .models, older ones plain dicts/lists. The
+        # .models read is essential — iterating the typed object yields
+        # (key, value) tuples, which crashed the check and silently skipped
+        # the unload (found in post-merge testing).
+        models = getattr(raw, "models", None)
+        if models is None:
+            models = (raw.get("models") or []) if isinstance(raw, dict) else (raw or [])
+        loaded = any(
+            _model_field(m, "name") == model or _model_field(m, "model") == model
+            for m in models
+        )
+        if not loaded:
+            log.debug("Model %s not loaded — nothing to unload", model)
+            return
         ollama.generate(
-            model=cfg["OLLAMA_MODEL"],
+            model=model,
             prompt="_unload_",  # Placeholder prompt (ignored when keep_alive=0)
             stream=False,
             keep_alive="0s",
         )
         log.info("Model unloaded — memory freed")
-    except Exception as exc:
-        log.debug("Model unload skipped: %s", exc)
+    except Exception as exc:  # noqa: BLE001 — cleanup is best-effort; unloading must never raise into the caller
+        # A failed unload leaves the model (and its VRAM) resident until
+        # Ollama's own keep-alive timer fires — loud enough to notice.
+        log.warning(
+            "Model unload failed: %s — model stays loaded until Ollama's keep-alive expires",
+            exc,
+        )
 
 
 PROFILE_FILE = DATA_DIR / "taste_profile.json"
-_last_build_error: str | None = None
 
 # ── DB helpers ─────────────────────────────────────────────────────────────────
 
@@ -70,8 +108,7 @@ def _strip_json_fences(raw: str) -> str:
     raw = raw.strip()
     if raw.startswith("```"):
         raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
+        raw = raw.removeprefix("json")
     return raw.strip()
 
 
@@ -87,26 +124,6 @@ def _truncate_desc(desc: str | None, max_len: int = 200) -> str:
 def _fmt_price(price) -> str:
     """Format a price for display, or return a fallback string."""
     return f"${price:.0f}" if price else "no price"
-
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
-
-
-def _ensure_score_columns() -> None:
-    """Add score columns to listings table if they don't already exist."""
-    with _connect() as conn:
-        existing = {
-            row[1]
-            for row in conn.execute("PRAGMA table_info(listings)").fetchall()
-        }
-        if "score" not in existing:
-            conn.execute("ALTER TABLE listings ADD COLUMN score REAL DEFAULT NULL")
-        if "score_reason" not in existing:
-            conn.execute("ALTER TABLE listings ADD COLUMN score_reason TEXT DEFAULT NULL")
 
 
 # ── Image helpers ──────────────────────────────────────────────────────────────
@@ -131,8 +148,8 @@ def _load_image_b64(local_image: str | None) -> str | None:
             img.save(buf, format="PNG")
             return base64.b64encode(buf.getvalue()).decode("utf-8")
         return base64.b64encode(path.read_bytes()).decode("utf-8")
-    except Exception as exc:
-        log.warning("Could not load image %s: %s", local_image, exc)
+    except Exception as exc:  # noqa: BLE001 — PIL and file I/O raise a wide family; one bad image is skipped, not fatal
+        log.warning("Could not load image %s [%s]: %s", local_image, type(exc).__name__, exc)
         return None
 
 
@@ -166,13 +183,19 @@ Use both sets to build an accurate taste profile JSON.\n\n"""
 
 
 def _saved_listings_for_profile() -> list[dict]:
-    """Fetch all saved listings with title, price, size, NWT flag, and image."""
+    """Fetch all saved listings with title, price, size, NWT flag, and image.
+
+    A listing that is both saved and downvoted belongs to the DOWNVOTED set
+    only (finding 5.8: downvote wins) — feeding it to both sets sent the LLM
+    contradictory signal.
+    """
     with _connect() as conn:
         rows = conn.execute(
             """
             SELECT listing_id, title, price, size, is_nwt, local_image, notes, description
               FROM listings
              WHERE interested = 1
+               AND (downvoted IS NULL OR downvoted = 0)
              ORDER BY scraped_at DESC
             """
         ).fetchall()
@@ -223,31 +246,36 @@ def _profile_is_stale() -> bool:
             ).fetchone()[0]
         return (current_saved != cached_saved) or (current_downvoted != cached_downvoted) \
             or (cur_sn != cached_sn) or (cur_dn != cached_dn)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 — any hiccup reading the cache counts as "stale" and triggers a rebuild
+        log.debug("Cache staleness check failed (%s) — treating profile as stale", exc)
         return True
 
 
-def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
-    cfg = get_settings()
+def build_taste_profile(force: bool = False, progress_cb=None) -> tuple[dict, str | None]:
     """
     Build (or load from cache) the user's taste profile.
-    Returns the profile dict.
+
+    Returns:
+        (profile, error) — on success, error is None; on failure, profile
+        is {} and error explains why.
     """
+    cfg = get_settings()
+
     if not force and not _profile_is_stale():
         log.info("Taste profile is current — loading from cache")
         cached = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
         profile = cached.get("profile", {})
         if not profile:
-            _last_build_error = "cached profile is empty or missing 'profile' key"
-        return profile
+            return {}, "cached profile is empty or missing 'profile' key"
+        return profile, None
 
     saved     = _saved_listings_for_profile()
     downvoted = _downvoted_listings_for_profile()
 
     if not saved:
-        _last_build_error = "no saved listings found — save at least one listing first"
-        log.warning(_last_build_error)
-        return {}
+        error = "no saved listings found — save at least one listing first"
+        log.warning(error)
+        return {}, error
 
     log.info(
         "Building taste profile from %d saved + %d downvoted listings …",
@@ -327,19 +355,21 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         profile = json.loads(raw)
 
     except json.JSONDecodeError as exc:
-        _last_build_error = f"LLM returned invalid JSON: {exc}"
-        log.error(_last_build_error)
+        error = f"LLM returned invalid JSON: {exc}"
+        log.error(error)
         log.debug("Raw response: %s", raw)
-        return {}
-    except Exception as exc:
-        _last_build_error = f"Ollama call failed: {exc}"
-        log.error(_last_build_error)
-        return {}
+        return {}, error
+    except Exception as exc:  # client/response shapes vary by Ollama version; report, don't crash the pipeline
+        error = f"Ollama call failed: {exc}"
+        # log.exception adds the server-side traceback; the returned string
+        # stays a clean one-liner for the API status message.
+        log.exception(error)
+        return {}, error
 
     # Cache to disk with metadata
     cache_obj = {
         "_meta": {
-            "generated_at":       datetime.now(timezone.utc).isoformat(),
+            "generated_at":       datetime.now(UTC).isoformat(),
             "saved_count":        len(saved),
             "downvoted_count":    len(downvoted),
             "saved_notes_count":  len([s for s in saved if s.get("notes")]),
@@ -352,7 +382,7 @@ def build_taste_profile(force: bool = False, progress_cb=None) -> dict:
         json.dumps(cache_obj, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     log.info("Taste profile saved to %s", PROFILE_FILE)
-    return profile
+    return profile, None
 
 
 # ── Phase 2: Listing scoring ───────────────────────────────────────────────────
@@ -422,10 +452,10 @@ def _listings_to_score(
          WHERE {where}
          ORDER BY scraped_at DESC
     """
-    if limit:
+    if limit is not None:
         sql += " LIMIT ?"
     with _connect() as conn:
-        rows = conn.execute(sql, (limit,) if limit else ()).fetchall()
+        rows = conn.execute(sql, (limit,) if limit is not None else ()).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -516,22 +546,35 @@ def score_listings(
 
                 result = json.loads(raw)
                 score  = float(result["score"])
-                reason = str(result.get("reason", ""))
+                # LLM output hardening (finding 5.6): clamp into the 0-10
+                # range the rest of the app assumes — a raw 42 used to
+                # create histogram buckets outside the 0-10 labels.
+                # NaN/Infinity (which json.loads accepts) count as malformed
+                # output and skip like bad JSON.
+                if math.isnan(score) or math.isinf(score):
+                    raise ValueError(f"non-finite score: {score}")
+                score = max(0.0, min(10.0, score))
+                # reason=null used to store the literal string "None"
+                reason = str(result.get("reason") or "")
 
             except json.JSONDecodeError as exc:
                 log.warning("Invalid JSON for listing %s: %s", item["listing_id"], exc)
                 skipped += 1
                 continue
-            except Exception as exc:
-                log.error("Ollama error scoring %s: %s", item["listing_id"], exc)
+            except Exception as exc:  # noqa: BLE001 — per-listing resilience: one bad LLM response skips one listing, not the run
+                log.error("Ollama error scoring %s [%s]: %s", item["listing_id"], type(exc).__name__, exc)
                 skipped += 1
                 continue
 
-            # Write score to DB (single connection, no per-iteration open/close)
+            # Write score to DB. Commit after every listing: one transaction
+            # held across the whole Ollama loop locked out viewer writes for
+            # minutes (finding 2.2), and a crash mid-run used to discard all
+            # scoring work done so far.
             conn.execute(
                 "UPDATE listings SET score = ?, score_reason = ? WHERE listing_id = ?",
                 (score, reason, item["listing_id"]),
             )
+            conn.commit()
 
             log.info(
                 "  [%d/%d] %s → %.0f/10  %s",
@@ -562,14 +605,14 @@ def run_recommender(
     Args:
         force_profile:     Force rebuild the taste profile
         limit:             Max listings to score (None = all)
-        progress_cb:       Optional callable(current, total)
+        progress_cb:       Optional callable(phase, current, total) where phase
+                           is "profile" or "scoring"
         rescore_all:       Rescore all listings, not just unscored
         rescore_downvoted: Rescore only downvoted listings (dev option)
 
     Returns:
         Summary dict suitable for returning as a JSON API response.
     """
-    _ensure_score_columns()
     cfg = get_settings()
 
     # Install a StreamHandler on the root logger if no handlers exist yet
@@ -581,21 +624,34 @@ def run_recommender(
         root_logger.addHandler(logging.StreamHandler(sys.stdout))
         root_logger.setLevel(logging.INFO)
 
-    profile = build_taste_profile(force=force_profile, progress_cb=progress_cb)
-    if not profile:
-        error_msg = _last_build_error or "Could not build taste profile — do you have saved listings?"
-        _last_build_error = None
-        return {
-            "ok": False,
-            "error": error_msg,
-        }
+    # Wrap the caller's callback so it learns which phase is running —
+    # inferring the phase from counters alone mislabels both directions
+    # (finding 2.8).
+    def _phase_cb(phase):
+        def cb(current, total):
+            progress_cb(phase, current, total)
+        return cb
 
-    scored, skipped = score_listings(
-        profile, limit=limit, progress_cb=progress_cb,
-        rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
-    )
+    profile_cb = _phase_cb("profile") if progress_cb else None
+    scoring_cb = _phase_cb("scoring") if progress_cb else None
 
+    profile, build_error = build_taste_profile(force=force_profile, progress_cb=profile_cb)
+
+    # Finding 5.5: the model must be unloaded on every exit path. Previously
+    # the early return below and any exception from score_listings skipped
+    # the unload, leaving the model loaded after a failed run.
     try:
+        if not profile:
+            return {
+                "ok": False,
+                "error": build_error or "Could not build taste profile — do you have saved listings?",
+            }
+
+        scored, skipped = score_listings(
+            profile, limit=limit, progress_cb=scoring_cb,
+            rescore_all=rescore_all, rescore_downvoted=rescore_downvoted,
+        )
+
         return {
             "ok":      True,
             "scored":  scored,
@@ -603,14 +659,13 @@ def run_recommender(
             "profile": profile,
         }
     finally:
-        # Always unload the model after scoring completes
+        # _unload_model is a no-op when the model was never loaded
         _unload_model(cfg)
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
-if __name__ == "__main__":
-
+def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s",
@@ -647,14 +702,22 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be >= 1; omit the flag to score all listings")
+
+    # Single migration authority: guarantee the full schema before any query.
+    init_db()
+
     if args.profile_only:
-        _ensure_score_columns()
-        profile = build_taste_profile(force=args.force_profile)
+        profile, error = build_taste_profile(force=args.force_profile)
         if profile:
             print("\nTaste profile:\n")
             print(json.dumps(profile, indent=2, ensure_ascii=False))
         else:
-            print("Failed to build profile.")
+            print(f"Failed to build profile: {error or 'unknown reason'}")
+        # Finding 5.5: --profile-only talks to Ollama but never unloaded the
+        # model afterwards.
+        _unload_model(get_settings())
     else:
         result = run_recommender(
             force_profile=args.force_profile,
@@ -669,3 +732,7 @@ if __name__ == "__main__":
             print(json.dumps(result["profile"], indent=2, ensure_ascii=False))
         else:
             print(f"\n✗ {result['error']}")
+
+
+if __name__ == "__main__":
+    main()

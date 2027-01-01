@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>POSH MONITOR</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;0,900;1,400;1,700&family=DM+Mono:wght@300;400;500&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/viewer.css">
@@ -426,11 +427,12 @@
 </div>
 
 <!-- Pass config as global -->
-<script>const RECOMMEND_THRESHOLD = {{ recommend_threshold }};</script>
+<script>const RECOMMEND_THRESHOLD = {{ recommend_threshold | tojson }};</script>
 
 <!-- External scripts (load in dependency order) -->
 <script src="/viewer/kde.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<!-- Chart.js 4.4.1, vendored from cdnjs (finding 4.5): works offline, no third-party request -->
+<script src="/static/vendor/chart.umd.min.js"></script>
 
 <!-- App scripts (load in dependency order) -->
 <script src="/static/js/settings.js"></script>

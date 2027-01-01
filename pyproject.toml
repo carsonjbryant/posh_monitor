@@ -1,7 +1,7 @@
 [project]
 name = "poshmark-scraper"
-version = "0.1.0"
-description = "Add your description here"
+version = "1.1.0"
+description = "Monitor Poshmark searches for new listings with Playwright, score them with a local Ollama model, and browse the results in a Flask web viewer."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

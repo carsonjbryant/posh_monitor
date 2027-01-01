@@ -43,7 +43,7 @@ main.py (entrypoint + scheduler)
 | `posh_login.py` | One-time setup: logs in to Poshmark manually and saves session cookies to `data/posh_session.json`. Re-run when session expires. |
 | `viewer_shared.py` | Shared state: `_connect()` DB helper, `_ensure_review_columns()` migration, `_recommender_state` dict, `SESSION_FILE` path. |
 | `routes/listings.py` | Blueprint: `/api/listings` (filtered query with `limit`/`offset` pagination, returns `{listings: [...], total: N}`), `/api/review/<id>`, `/api/mark-all-seen`, `/api/downvote/<id>`, `/api/open/<id>` |
-| `routes/settings.py` | Blueprint: `/api/settings` (GET current config, POST updates to `data/settings.json`). Validates constraints, flags restart-required settings. |
+| `routes/settings.py` | Blueprint: `/api/settings` (GET current config, POST updates to `data/settings.json`, DELETE resets to defaults). Validates constraints, flags restart-required settings. |
 | `settings.py` | Cross-process config sync. `get_settings()` merges `config.py` defaults with `data/settings.json` overrides. `save_settings()` writes overrides. Used by `main.py`, `viewer.py`, and all scrapers. |
 | `routes/analytics.py` | Blueprint: `/api/stats`, `/api/analytics` (score histogram, price histogram, cumulative, run history, Bayesian Blocks adaptive bins) |
 | `routes/posh.py` | Blueprint: `/api/posh_save/<id>` (headless Playwright like button), `/api/session_status` |
@@ -161,6 +161,7 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
 - `data/images/` — Downloaded listing images
 - `data/listings.db` — SQLite database
 - `data/posh_session.json` — Poshmark login session
+- `data/settings.json` — user settings overrides (edited via the settings page)
 - `data/taste_profile.json` — AI taste profile cache
 - `data/monitor.log` — Scraper logs
 - `data/monitor_viewer.log` — Viewer (and embedded recommender runs) log
@@ -209,4 +210,4 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
 
 13. **Pagination**: The viewer loads 200 listings initially (`LIST_PAGE_SIZE = 200`), then auto-fetches more as the user scrolls. Focus mode lazy-loads when hitting the loaded boundary. Grid mode shows a "Scroll for more" hint when `loaded < total`. The `/api/listings` endpoint accepts `limit` and `offset` query params, returning `{listings: [...], total: N}`.
 
-14. **Dark mode**: Implemented via CSS custom properties on `[data-theme="dark"]`, toggled via the settings UI, persisted in browser `localStorage`.
+14. **Dark mode**: Implemented via CSS custom properties on `[data-theme="dark"]`, toggled via the ◐ masthead button, persisted in browser `localStorage`.

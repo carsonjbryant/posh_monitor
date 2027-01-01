@@ -255,8 +255,8 @@ python viewer.py --port 5001 --host 0.0.0.0
 | Focus mode | View one listing at a time; auto-loads more when hitting the loaded boundary |
 | Analytics | Score distribution, price histogram (fixed-width and Bayesian Blocks bins), listings over time, and scrape run history — opens from the ↗ Analytics button |
 | Filter bar | 10 controls: keyword, price range, NWT, reviewed, saved, downvoted, since, sort, score filter, score range |
-| Settings page | Adjust scrape interval, scroll settings, dark mode toggle, and more — saved to `data/settings.json` |
-| Dark mode | Toggle in settings, persisted in browser `localStorage` |
+| Settings page | Adjust scrape interval, scroll settings, and more — saved to `data/settings.json` |
+| Dark mode | ◐ toggle button in the masthead, persisted in browser `localStorage` |
 | ✦ Recommend | Builds/refreshes taste profile and scores all unscored listings |
 | ☆ Save | Saves the listing directly on your Poshmark account (requires session) |
 | Deep-linking | Right-click a card → open in new tab → auto-opens focus mode for that listing |
@@ -398,6 +398,7 @@ data/
 ├── images/              # Downloaded listing images
 ├── listings.db          # SQLite database
 ├── posh_session.json    # Poshmark session cookies
+├── settings.json        # User settings overrides
 ├── taste_profile.json   # Cached AI taste profile
 ├── monitor.log          # Scraper logs
 └── monitor_viewer.log   # Viewer + recommender logs

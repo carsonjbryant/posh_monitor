@@ -2,28 +2,38 @@
 
 import asyncio
 import json
+import logging
 import random
 import threading
-from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 
 from viewer_shared import SESSION_FILE, _connect
 
+log = logging.getLogger(__name__)
+
 posh_bp = Blueprint("posh", __name__)
+
+# How long the request waits for the background browser work before giving
+# up and reporting honestly (finding 2.3).
+POSH_SAVE_TIMEOUT_S = 30
 
 
 @posh_bp.route("/api/posh_save/<listing_id>", methods=["POST"])
 def api_posh_save(listing_id):
     """
     Headlessly load the listing page using the saved Poshmark session
-    and click the like/save button. Runs in a background thread so the
-    HTTP response returns immediately while Playwright does its work.
+    and click the like/save button. The request waits up to
+    POSH_SAVE_TIMEOUT_S seconds for the browser work to finish and
+    returns its outcome. If the wait expires first, the save may still
+    complete in the background — the response says so (status
+    "timeout") instead of claiming failure.
     Returns {ok, status, message} where status is one of:
         saved        — like button clicked successfully
         already_saved — listing was already liked
         no_session   — posh_session.json does not exist
         login_required — session exists but user is not logged in
+        timeout      — still running after POSH_SAVE_TIMEOUT_S; may still succeed
         error        — unexpected failure
     """
     if not SESSION_FILE.exists():
@@ -53,17 +63,28 @@ def api_posh_save(listing_id):
             asyncio.set_event_loop(loop)
             outcome = loop.run_until_complete(_playwright_save(post_url))
             result.update(outcome)
-        except Exception as exc:
+        except Exception as exc:  # the thread must always record a result, or the waiter hangs until timeout
+            log.exception("Posh save failed for %s", post_url)
             result.update({"ok": False, "status": "error", "message": str(exc)})
         finally:
             event.set()
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()
-    event.wait(timeout=30)   # block up to 30 s then return whatever we have
+    event.wait(timeout=POSH_SAVE_TIMEOUT_S)  # block, then report honestly if still running
 
     if not result:
-        return jsonify({"ok": False, "status": "error", "message": "Timed out waiting for browser."})
+        # The save thread may still be working — it can finish seconds
+        # after this response. Say so instead of claiming failure
+        # (finding 2.3).
+        return jsonify({
+            "ok": False,
+            "status": "timeout",
+            "message": (
+                "Save is taking longer than expected — it may still "
+                "complete. Check Poshmark in a moment."
+            ),
+        })
 
     return jsonify(result)
 
@@ -73,23 +94,16 @@ async def _playwright_save(post_url: str) -> dict:
     Open the listing page with the saved session and click the like button.
     Returns a result dict with ok / status / message keys.
     """
-    from playwright.async_api import async_playwright, TimeoutError as PWTimeout
+    from playwright.async_api import TimeoutError as PWTimeout
+    from playwright.async_api import async_playwright
+
+    from browser import launch_stealth  # lazy: keep the viewer's startup light
 
     session_state = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
 
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser, context = await launch_stealth(p, storage_state=session_state)
         try:
-            context = await browser.new_context(
-                storage_state=session_state,
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                locale="en-US",
-            )
-
             page = await context.new_page()
 
             try:

@@ -30,9 +30,10 @@ function buildCard(item, i) {
   el.dataset.id = item.listing_id;
   el.style.animationDelay = `${Math.min(i * 0.04, 0.6)}s`;
 
-  if (i === 0) console.log('[POSH] First listing raw data:', item);
-
-  // Escape listing_id for safe embedding in JS strings and HTML attributes
+  // Escape listing_id for its one remaining HTML-attribute use (the
+  // deep-link href below). Click wiring no longer pastes the id into code:
+  // the delegated grid listeners at the bottom of this file read the raw
+  // value from the card's data-id attribute instead (finding 4.2).
   const id = esc(item.listing_id);
 
   const imgSrc  = item.local_image ? `/images/${item.local_image}` : (item.image_url || '');
@@ -42,9 +43,8 @@ function buildCard(item, i) {
 
   el.innerHTML = `
     <a class="card__image-wrap" href="/?listing=${id}&mode=focus" target="_blank" rel="noopener noreferrer"
-       title="Middle-click or right-click to open in new tab"
-       onclick="if(!event.ctrlKey && !event.metaKey && event.button===0){ openInFocus('${id}'); return false; }">
-      ${imgSrc ? `<img src="${imgSrc}" alt="${esc(title)}" loading="lazy">` : `<div class="card__image-placeholder">NO IMAGE</div>`}
+       title="Middle-click or right-click to open in new tab" data-focus-link>
+      ${imgSrc ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" loading="lazy">` : `<div class="card__image-placeholder">NO IMAGE</div>`}
       <div class="card__badges">
         ${item.is_nwt     ? `<span class="badge badge--nwt">NWT</span>` : ''}
         ${item.interested ? `<span class="badge badge--interest">★ Saved</span>` : ''}
@@ -62,13 +62,13 @@ function buildCard(item, i) {
       <div class="card__date">${dateStr}</div>
     </div>
     <div class="card__notes">
-      <textarea placeholder="Notes…" onchange="saveNote('${id}', this.value)">${esc(item.notes || '')}</textarea>
+      <textarea placeholder="Notes…" data-note>${esc(item.notes || '')}</textarea>
     </div>
     <div class="card__actions">
-      <button class="${item.reviewed  ? 'active-reviewed' : ''}" onclick="toggleReviewed('${id}', this)">${item.reviewed ? '✓ Seen' : 'Mark seen'}</button>
-      <button class="${item.interested? 'active-interest' : ''}" onclick="toggleInterested('${id}', this)">${item.interested ? '★ Saved' : '☆ Save'}</button>
-      <button class="${item.downvoted  ? 'active-downvote' : ''}" onclick="toggleDownvote('${id}', this)">${item.downvoted ? '✕ Down' : '✕'}</button>
-      <button onclick="openListing('${id}')">Open ↗</button>
+      <button class="${item.reviewed  ? 'active-reviewed' : ''}" data-action="reviewed">${item.reviewed ? '✓ Seen' : 'Mark seen'}</button>
+      <button class="${item.interested? 'active-interest' : ''}" data-action="interested">${item.interested ? '★ Saved' : '☆ Save'}</button>
+      <button class="${item.downvoted  ? 'active-downvote' : ''}" data-action="downvote">${item.downvoted ? '✕ Down' : '✕'}</button>
+      <button data-action="open">Open ↗</button>
     </div>`;
   return el;
 }
@@ -79,8 +79,15 @@ function buildCard(item, i) {
 async function openListing(id) {
   const r    = await fetch(`/api/open/${id}`, { method: 'POST' });
   const data = await r.json();
-  if (data.url) window.open(data.url, '_blank', 'noopener,noreferrer');
-  else console.warn('No URL returned for listing', id);
+  const safeUrl = safePoshUrl(data.url);
+  if (safeUrl) {
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
+  } else if (data.url) {
+    console.warn('Blocked non-Poshmark URL for listing', id, data.url);
+    toast('Unexpected link format — only poshmark.com listing links open', 'warn');
+  } else {
+    console.warn('No URL returned for listing', id);
+  }
 
   const card = document.querySelector(`[data-id="${id}"]`);
   if (card) {
@@ -177,3 +184,50 @@ async function markAllSeen() {
       toast('⚠ Failed to mark all as seen', 'error');
     }
   }
+
+// ══════════════════════════════════════════════════════════════════
+// Grid click wiring (finding 4.2)
+// ══════════════════════════════════════════════════════════════════
+// Cards are re-rendered constantly (filtering, pagination, toggles) and
+// used to carry their listing id inside inline onclick/onchange strings —
+// data pasted into code, "protected" by HTML escaping that the browser
+// decodes right back before the JS engine compiles the handler. These two
+// listeners replace all five inline handlers. They are registered once on
+// the stable #grid container (renderGrid only ever replaces its contents),
+// and ids ride along as data attributes — values that are read, never
+// parsed as code, so no character can break out.
+const _grid = document.getElementById('grid');
+
+_grid.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action]');
+  if (btn) {
+    const id = btn.closest('.card')?.dataset.id;
+    if (!id) return;
+    const action = btn.dataset.action;
+    if (action === 'reviewed')         toggleReviewed(id, btn);
+    else if (action === 'interested')  toggleInterested(id, btn);
+    else if (action === 'downvote')    toggleDownvote(id, btn);
+    else if (action === 'open')        openListing(id);
+    return;
+  }
+
+  const link = e.target.closest('[data-focus-link]');
+  // Mirror of the old inline handler on the image anchor: a plain
+  // left-click opens focus mode and suppresses navigation; ctrl/meta +
+  // click (and any non-left button) falls through to the anchor's
+  // default behavior — a new tab on the deep link.
+  if (link && !e.ctrlKey && !e.metaKey && e.button === 0) {
+    const id = link.closest('.card')?.dataset.id;
+    if (id) {
+      e.preventDefault();
+      openInFocus(id);
+    }
+  }
+});
+
+_grid.addEventListener('change', (e) => {
+  const ta = e.target.closest('textarea[data-note]');
+  if (!ta) return;
+  const id = ta.closest('.card')?.dataset.id;
+  if (id) saveNote(id, ta.value);
+});

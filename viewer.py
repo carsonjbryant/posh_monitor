@@ -13,14 +13,12 @@ import argparse
 import logging
 import sys
 import time
-from pathlib import Path
 
-from flask import Flask, request, render_template, send_from_directory
+from flask import Flask, render_template, request, send_from_directory
 
-from config import DB_PATH, IMAGE_DIR, DATA_DIR
+from config import DATA_DIR, IMAGE_DIR
 from settings import get_settings
 from storage import init_db
-from viewer_shared import _ensure_review_columns
 
 KDE_JS_PATH = DATA_DIR.parent / "kde.js"
 
@@ -38,6 +36,8 @@ logging.basicConfig(
     ],
 )
 
+log = logging.getLogger(__name__)
+
 app = Flask(__name__)
 
 
@@ -50,14 +50,14 @@ def _log_start():
 def _log_timing(response):
     if request.path.startswith("/api/"):
         elapsed = time.time() - getattr(request, "start_time", time.time())
-        logging.info("%s %s -> %d in %.3fs", request.method, request.path, response.status_code, elapsed)
+        log.info("%s %s -> %d in %.3fs", request.method, request.path, response.status_code, elapsed)
     return response
 
 
 # ── Register blueprints ────────────────────────────────────────────────────────
 
-from routes.listings import listings_bp
 from routes.analytics import analytics_bp
+from routes.listings import listings_bp
 from routes.posh import posh_bp
 from routes.recommender import recommender_bp
 from routes.settings import settings_bp
@@ -91,20 +91,21 @@ def serve_kde_js():
 
 # ── CLI ────────────────────────────────────────────────────────────────────────
 
-def _warm_bayes_cache():
-    """Lazy-warm: compute Bayesian Blocks only if cache is empty.
+def _ensure_schema() -> None:
+    """Create/upgrade the DB schema so every viewer endpoint can query it.
 
-    Bayesian Blocks is expensive (~3s on 1500 listings). Skip at startup
-    so the viewer starts instantly; compute on first analytics request instead.
+    storage.init_db() is the single migration authority (PLAN.md 6.2): it
+    creates the base tables and adds every optional column — review,
+    score, and backfill — in one place.
+
+    Extracted as its own function so tests can exercise the exact startup
+    sequence that main() runs.
     """
-    # No-op — computation is now triggered lazily by /api/analytics
-    pass
+    init_db()
 
 
 def main():
-    init_db()          # ensures base schema + backfill_attempts column
-    _ensure_review_columns()  # viewer-specific columns (reviewed, interested, …)
-    # Note: _warm_bayes_cache() is now a no-op (lazy computation on first request)
+    _ensure_schema()
 
     parser = argparse.ArgumentParser(description="Poshmark Monitor — Viewer")
     parser.add_argument("--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)")

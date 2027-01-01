@@ -5,9 +5,9 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2027-01-01
 
-Full-stack review remediation (branch `review`, 2026-12-29–30): correctness
+Full-stack review remediation (2026-12-29–30): correctness
 fixes, hardening, and test-suite growth across the scraper, viewer, and
 recommender. Thematic summary — see `git log` for per-commit detail.
 
@@ -121,5 +121,6 @@ recommender. Thematic summary — see `git log` for per-commit detail.
   dark mode, Ollama-powered AI recommender, automatic detail-page backfill,
   and scheduled scraping.
 
+[1.2.0]: https://github.com/carsonjbryant/posh_monitor/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/carsonjbryant/posh_monitor/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/carsonjbryant/posh_monitor/releases/tag/v1.0.0

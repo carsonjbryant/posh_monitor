@@ -11,11 +11,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```
 main.py (entrypoint + scheduler)
  ├── scraper.py         — Playwright browser automation (scroll, capture HTML)
+ ├── browser.py         — Shared stealth-browser launch (headless, fingerprint, context)
  ├── parser.py          — BeautifulSoup parsing (extract listing data)
  ├── storage.py         — SQLite + image download
  ├── backfill_images.py — Recover missing fields from detail pages
  ├── recommender.py     — Ollama-based taste profile + scoring
+ ├── scheduler.py       — APScheduler wrapper (jittered interval runs)
+ ├── bayesian_blocks.py — Adaptive price-histogram binning
  ├── settings.py        — Cross-process config sync (get_settings, save_settings)
+ ├── tests/             — pytest suite (no real-data access)
  └── viewer.py (Flask web UI, triggers recommender)
      ├── routes/        — Flask blueprints
      │   ├── listings.py  — /api/listings (with limit/offset pagination), review, downvote, open
@@ -34,14 +38,15 @@ main.py (entrypoint + scheduler)
 | ------ | --------- |
 | `main.py` | Entry point. `--once` for single run, `--schedule` for scheduler only, default = scrape + schedule. Installs SIGINT/SIGTERM handlers for graceful shutdown (SIGTERM skipped on Windows). |
 | `scraper.py` | Playwright automation: launches browser, performs 10 scroll iterations (~8 listings each), saves HTML. |
+| `browser.py` | Shared Playwright launch helper: `launch_stealth()` builds the browser + context (headless from settings, named fingerprint constants, context-level stealth). Used by `scraper.py`, `backfill_images.py`, and `routes/posh.py`. |
 | `parser.py` | BeautifulSoup-based HTML parsing. Extracts listing_id, title, price, size, NWT flag, image_url, description. Pure Python — easy to test in isolation. |
-| `storage.py` | SQLite DB operations + image downloading. Handles deduplication via upsert. |
+| `storage.py` | SQLite DB operations + image downloading. Single DB entry point: `connect()` (Row factory, WAL, busy timeout) and `init_db()` (schema creation + column migrations). Handles deduplication via upsert. |
 | `viewer.py` | Flask web UI entry point. Registers blueprints from `routes/`. `--port` / `--host` CLI args. Grid/focus modes, filter bar, deep-linking, keyboard shortcuts, toast notifications, infinite scroll pagination, dark mode. Bayesian Blocks cache is lazy-warmed (no startup block). |
 | `recommender.py` | Ollama-based AI scoring. Uses saved, downvoted, and user notes to build a taste profile, then scores new listings. |
 | `scheduler.py` | APScheduler wrapper with jitter. Provides `start(scrape_fn)` and `stop()` functions. |
 | `backfill_images.py` | Revisits listing detail pages to recover missing fields (image, title, price, url, description). Runs after every scrape. |
 | `posh_login.py` | One-time setup: logs in to Poshmark manually and saves session cookies to `data/posh_session.json`. Re-run when session expires. |
-| `viewer_shared.py` | Shared state: `_connect()` DB helper, `_ensure_review_columns()` migration, `_recommender_state` dict, `SESSION_FILE` path. |
+| `viewer_shared.py` | Shared state: `_connect()` (alias of `storage.connect()`), `_recommender_state` dict, `SESSION_FILE` path. |
 | `routes/listings.py` | Blueprint: `/api/listings` (filtered query with `limit`/`offset` pagination, returns `{listings: [...], total: N}`), `/api/review/<id>`, `/api/mark-all-seen`, `/api/downvote/<id>`, `/api/open/<id>` |
 | `routes/settings.py` | Blueprint: `/api/settings` (GET current config, POST updates to `data/settings.json`, DELETE resets to defaults). Validates constraints, flags restart-required settings. |
 | `settings.py` | Cross-process config sync. `get_settings()` merges `config.py` defaults with `data/settings.json` overrides. `save_settings()` writes overrides. Used by `main.py`, `viewer.py`, and all scrapers. |
@@ -59,7 +64,7 @@ main.py (entrypoint + scheduler)
 .venv\Scripts\activate
 
 # 2. Install dependencies
-pip install -r requirements.txt
+pip install -r requirements.txt   # or: uv sync (the repo ships uv.lock)
 
 # 3. Login to save session (ONE-TIME ONLY)
 python posh_login.py
@@ -101,6 +106,9 @@ python recommender.py --rescore-all
 
 # Dev: rescore downvoted listings only
 python recommender.py --rescore-downvoted
+
+# Run the test suite (88 tests; DB paths and settings files are patched to temp dirs — no real-data access)
+pytest
 ```
 
 Windows launchers (use the repo's `.venv`):
@@ -133,6 +141,7 @@ MAX_PROFILE_IMAGES = 15                # Images to include in taste profile
 RECOMMEND_THRESHOLD = 7               # Score threshold for "recommended"
 TASTE_PROFILE_TIMEOUT_S = 600         # Ollama API timeout for profile build (seconds)
 SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
+DEBUG_ARTIFACTS = False               # Write data/debug_html.html after scrape (debugging aid; off by default)
 ```
 
 ## Database Schema
@@ -197,16 +206,13 @@ SCORING_TIMEOUT_S       = 60          # Ollama API timeout for scoring (seconds)
 
 8. **Backfill cap**: After every scrape, backfill runs with `BACKFILL_LIMIT_PER_RUN = 50` to avoid extending the cycle too long.
 
-9. **Database migration**: Columns are added at runtime via `ALTER TABLE` if missing:
-   - `_ensure_review_columns()` in `viewer_shared.py` adds `reviewed`, `interested`, `notes`, `downvoted`, `description`
-   - `_ensure_score_columns()` in `recommender.py` adds `score`, `score_reason`
-   - `storage.init_db()` adds `backfill_attempts`
+9. **Database migration**: `storage.init_db()` is the single migration authority. It creates the base schema and adds any missing optional columns (`reviewed`, `interested`, `notes`, `downvoted`, `description`, `score`, `score_reason`, `backfill_attempts`) via a PRAGMA-checked `ALTER TABLE` pass (`_ensure_listings_columns()`). Every entry point — viewer, scraper, and the recommender CLI — calls `init_db()` before touching the database.
 
 10. **Analytics**: The `/api/analytics` endpoint returns score histogram, price histogram ($10-wide buckets up to $250), optional Bayesian Blocks adaptive bins (`?bayes=1`), cumulative listings over time, scrape run history (last 60), and a summary breakdown. Bayesian Blocks are cached with a TTL of `SCRAPE_INTERVAL_HOURS` (default 4h) and computed lazily on first request (no startup block).
 
 11. **Signal handling**: `main.py` installs SIGINT/SIGTERM handlers that call `sched.stop()` + `sys.exit(0)`. SIGTERM is skipped on Windows (`sys.platform != "win32"`) because `signal.signal(SIGTERM)` raises `OSError` on that platform.
 
-12. **Settings sync**: `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both. Changes to `SCRAPE_INTERVAL_HOURS` or `JITTER_SECONDS` require a `main.py` restart; other settings apply on the next scrape cycle. `USER_AGENT`, `DB_PATH`, `DATA_DIR`, `IMAGE_DIR`, `BASE_DIR` are excluded from the UI.
+12. **Settings sync**: `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both, type-checking each override against its default — invalid hand-edited values fall back to the default with a warning. Changes to `SCRAPE_INTERVAL_HOURS` or `JITTER_SECONDS` require a `main.py` restart; other settings apply on the next scrape cycle. `USER_AGENT`, `DB_PATH`, `DATA_DIR`, `IMAGE_DIR`, `BASE_DIR` are excluded from the UI.
 
 13. **Pagination**: The viewer loads 200 listings initially (`LIST_PAGE_SIZE = 200`), then auto-fetches more as the user scrolls. Focus mode lazy-loads when hitting the loaded boundary. Grid mode shows a "Scroll for more" hint when `loaded < total`. The `/api/listings` endpoint accepts `limit` and `offset` query params, returning `{listings: [...], total: N}`.
 

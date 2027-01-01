@@ -42,10 +42,12 @@ The default model (`qwen3.5:9b`) is ~6-9 GB. If you have limited RAM, consider a
 ```
 main.py (entrypoint + scheduler)
  ├── scraper.py         — Playwright browser automation (scroll, capture HTML)
+ ├── browser.py         — Shared stealth-browser launch (headless, fingerprint, context)
  ├── parser.py          — BeautifulSoup parsing (extract listing data)
  ├── storage.py         — SQLite + image download
  ├── backfill_images.py — Recover missing fields from detail pages
  ├── recommender.py     — Ollama-based taste profile + scoring
+ ├── tests/             — pytest suite
  └── viewer.py (Flask web UI, triggers recommender)
      ├── routes/        — Flask blueprints (listings, analytics, posh, recommender, settings)
      ├── templates/     — HTML template
@@ -76,6 +78,8 @@ python -m venv .venv
 
 # Install dependencies
 pip install -r requirements.txt
+# ...or, if you use uv (the repo ships a uv.lock):
+# uv sync
 
 # Install Playwright browser binaries
 playwright install
@@ -257,7 +261,7 @@ python viewer.py --port 5001 --host 0.0.0.0
 | Filter bar | 10 controls: keyword, price range, NWT, reviewed, saved, downvoted, since, sort, score filter, score range |
 | Settings page | Adjust scrape interval, scroll settings, and more — saved to `data/settings.json` |
 | Dark mode | ◐ toggle button in the masthead, persisted in browser `localStorage` |
-| ✦ Recommend | Builds/refreshes taste profile and scores all unscored listings |
+| ✦ Recommend | Builds/refreshes taste profile and scores all unscored, non-downvoted listings |
 | ☆ Save | Saves the listing directly on your Poshmark account (requires session) |
 | Deep-linking | Right-click a card → open in new tab → auto-opens focus mode for that listing |
 
@@ -412,9 +416,9 @@ data/
 - **Ollama model** — Must be running (`ollama serve`) for the recommender. The model is automatically unloaded after scoring to free memory.
 - **Backfill** — After each scrape, up to 50 listings with missing fields are revisited to recover data. Listings that fail 5 backfill attempts are permanently skipped.
 - **Deduplication** — `storage.save_listings()` uses SQLite `ON CONFLICT` upsert, so re-scraping the same listings is safe.
-- **Score columns** — Added to the database automatically on first recommender run.
+- **Schema setup** — The database schema is created and updated automatically at startup (`storage.init_db()`), including the recommender's score columns — no manual migration needed.
 - **Pagination** — The viewer loads 200 listings initially, then auto-fetches more as you scroll. Focus mode lazy-loads when hitting the loaded boundary. The "Scroll for more" hint appears in grid mode when more listings are available.
-- **Settings sync** — `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both. Changes to `SCRAPE_INTERVAL_HOURS` or `JITTER_SECONDS` require a `main.py` restart; other settings apply on the next scrape cycle.
+- **Settings sync** — `config.py` holds defaults. `data/settings.json` holds user overrides (edited via the settings page). `get_settings()` merges both; hand-edited values are type-checked, and invalid ones fall back to the default with a warning. Changes to `SCRAPE_INTERVAL_HOURS` or `JITTER_SECONDS` require a `main.py` restart; other settings apply on the next scrape cycle.
 
 ---
 

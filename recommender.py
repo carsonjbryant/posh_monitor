@@ -45,6 +45,18 @@ log.addHandler(logging.NullHandler())
 
 # ── Configuration ──────────────────────────────────────────────────────────────
 
+def _model_field(entry, key):
+    """Read one field from a model entry — dict-style or attribute-style.
+
+    The ollama client's Model entries support both access styles, but test
+    fakes and older response shapes may only support one, so try the dict
+    path first and fall back to getattr.
+    """
+    if isinstance(entry, dict):
+        return entry.get(key)
+    return getattr(entry, key, None)
+
+
 def _unload_model(cfg: dict) -> None:
     """Unload the Ollama model to free memory after scoring completes.
 
@@ -56,9 +68,17 @@ def _unload_model(cfg: dict) -> None:
     model = cfg["OLLAMA_MODEL"]
     try:
         raw = ollama.ps()
-        models = (raw.get("models") or []) if isinstance(raw, dict) else (raw or [])
+        # Return shape varies by ollama client version: newer ones return a
+        # typed object exposing .models, older ones plain dicts/lists. The
+        # .models read is essential — iterating the typed object yields
+        # (key, value) tuples, which crashed the check and silently skipped
+        # the unload (found in post-merge testing).
+        models = getattr(raw, "models", None)
+        if models is None:
+            models = (raw.get("models") or []) if isinstance(raw, dict) else (raw or [])
         loaded = any(
-            m.get("name") == model or m.get("model") == model for m in models
+            _model_field(m, "name") == model or _model_field(m, "model") == model
+            for m in models
         )
         if not loaded:
             log.debug("Model %s not loaded — nothing to unload", model)
@@ -71,7 +91,12 @@ def _unload_model(cfg: dict) -> None:
         )
         log.info("Model unloaded — memory freed")
     except Exception as exc:  # noqa: BLE001 — cleanup is best-effort; unloading must never raise into the caller
-        log.debug("Model unload skipped: %s", exc)
+        # A failed unload leaves the model (and its VRAM) resident until
+        # Ollama's own keep-alive timer fires — loud enough to notice.
+        log.warning(
+            "Model unload failed: %s — model stays loaded until Ollama's keep-alive expires",
+            exc,
+        )
 
 
 PROFILE_FILE = DATA_DIR / "taste_profile.json"

@@ -13,10 +13,12 @@ under a lock before the response is sent.
 """
 
 import json
+import logging
 import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from flask import Flask
@@ -131,3 +133,82 @@ def test_second_request_rejected_while_running(client, monkeypatch):
     while _recommender_state["running"] and time.time() < deadline:
         time.sleep(0.1)
     assert _recommender_state["status"] == "done"
+
+
+# ── _unload_model guard: real client return shapes (found post-merge) ──────
+#
+# The guard that skips the unload when the model isn't loaded crashed on the
+# current ollama client's typed ProcessResponse: iterating it yields
+# (key, value) tuples instead of model entries, so the check raised, the
+# failure was logged at debug level (invisible under INFO logging), and the
+# unload request was never sent — the model stayed resident until Ollama's
+# own keep-alive timer fired. These tests pin the guard against every shape
+# the client can return.
+
+
+class _FakeOllamaModule:
+    """Stand-in for the ollama module: canned ps() result, recorded generate()."""
+
+    def __init__(self, ps_result):
+        self._ps_result = ps_result
+        self.generate_calls = []
+
+    def ps(self):
+        return self._ps_result
+
+    def generate(self, **kwargs):
+        self.generate_calls.append(kwargs)
+        return {}
+
+
+@pytest.fixture()
+def unload_cfg():
+    return {"OLLAMA_MODEL": "qwen3.5:9b"}
+
+
+def test_unload_fires_for_typed_response(unload_cfg, monkeypatch):
+    # New-style client: typed object with a .models attribute of Model entries.
+    fake = _FakeOllamaModule(
+        SimpleNamespace(models=[SimpleNamespace(name="qwen3.5:9b", model="qwen3.5:9b")])
+    )
+    monkeypatch.setattr(recommender, "ollama", fake)
+    recommender._unload_model(unload_cfg)
+    assert len(fake.generate_calls) == 1
+    assert fake.generate_calls[0]["keep_alive"] == "0s"
+
+
+def test_unload_fires_for_dict_response(unload_cfg, monkeypatch):
+    # Old-style client: plain dict with a "models" key.
+    fake = _FakeOllamaModule({"models": [{"name": "qwen3.5:9b"}]})
+    monkeypatch.setattr(recommender, "ollama", fake)
+    recommender._unload_model(unload_cfg)
+    assert len(fake.generate_calls) == 1
+
+
+def test_unload_skips_when_model_absent(unload_cfg, monkeypatch):
+    # A different model is loaded — no unload request for ours.
+    fake = _FakeOllamaModule(
+        SimpleNamespace(models=[SimpleNamespace(name="llama3:8b", model="llama3:8b")])
+    )
+    monkeypatch.setattr(recommender, "ollama", fake)
+    recommender._unload_model(unload_cfg)
+    assert fake.generate_calls == []
+
+
+def test_unload_skips_when_nothing_loaded(unload_cfg, monkeypatch):
+    fake = _FakeOllamaModule(SimpleNamespace(models=[]))
+    monkeypatch.setattr(recommender, "ollama", fake)
+    recommender._unload_model(unload_cfg)
+    assert fake.generate_calls == []
+
+
+def test_unload_failure_is_logged_at_warning(unload_cfg, monkeypatch, caplog):
+    # A failed unload leaves VRAM occupied — it must be visible in the log.
+    class _Boom:
+        def ps(self):
+            raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(recommender, "ollama", _Boom())
+    with caplog.at_level(logging.WARNING, logger="recommender"):
+        recommender._unload_model(unload_cfg)  # must not raise
+    assert "unload failed" in caplog.text

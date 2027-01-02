@@ -94,7 +94,7 @@ def serve_kde_js():
 def _ensure_schema() -> None:
     """Create/upgrade the DB schema so every viewer endpoint can query it.
 
-    storage.init_db() is the single migration authority (PLAN.md 6.2): it
+    storage.init_db() is the single migration authority: it
     creates the base tables and adds every optional column — review,
     score, and backfill — in one place.
 

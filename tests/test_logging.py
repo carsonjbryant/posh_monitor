@@ -1,4 +1,10 @@
-"""Regression tests for logging setup robustness (PLAN.md 6.1 + 2.4).
+"""Regression tests for logging setup robustness.
+
+Guards two findings from the December 2026 full-stack review: a
+module-level logging.basicConfig() in backfill_images.py hijacked the
+root logger so main.py's handlers never attached (6.1), and debug
+artifacts were written relative to the working directory instead of
+the data dir (2.4).
 
 Both tests run their checks in a subprocess: pytest itself installs logging
 handlers on the root logger, so in-process assertions about root logging

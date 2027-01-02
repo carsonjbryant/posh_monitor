@@ -1,4 +1,4 @@
-"""Regression test for the recommender CLI on a fresh database (PLAN.md 6.2).
+"""Regression test for the recommender CLI on a fresh database.
 
 Historical bug: `python recommender.py --profile-only` crashed with
 "no such column: notes" on a database the viewer had never touched — the

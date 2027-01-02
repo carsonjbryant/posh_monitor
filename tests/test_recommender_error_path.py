@@ -23,7 +23,7 @@ import storage
 def scratch_env(tmp_path, monkeypatch):
     """Empty temporary DB + profile cache, isolated from the real data dir.
 
-    storage.init_db() is the single migration authority (PLAN.md 6.2): one
+    storage.init_db() is the single migration authority: one
     call now guarantees the full schema — base tables plus every optional
     review, score, and backfill column.
     """
